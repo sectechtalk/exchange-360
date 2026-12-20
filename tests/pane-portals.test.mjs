@@ -19,9 +19,11 @@ test('every page has a portal for its panes, and every portal id exists with a l
 });
 
 test('pane headings pick the specific portal page', () => {
-  assert.equal(panePortal('security', 'Anti-spam (inbound)'), 'anti-spam');
-  assert.equal(panePortal('security', 'Safe Links (Defender)'), 'safe-links');
-  assert.equal(panePortal('security', 'Outbound spam and automatic forwarding'), 'outbound-spam');
+  assert.equal(panePortal('security', 'Which policy wins'), 'preset-policies');
+  assert.equal(panePortal('sec-antispam', 'Anti-spam inbound policies: 1'), 'anti-spam');
+  assert.equal(panePortal('sec-antispam', 'Anti-spam outbound policies: 1'), 'outbound-spam');
+  assert.equal(panePortal('sec-safelinks', 'Safe Links policies: 1'), 'safe-links');
+  assert.equal(panePortal('tabl-spoof', 'Spoofed senders: 2'), 'tabl-spoof');
   assert.equal(panePortal('domains', 'DKIM signing in Exchange Online'), 'dkim');
   assert.equal(panePortal('domains', 'contoso.com'), 'accepted-domains');
   assert.equal(panePortal('mb-policies', 'Transport rules, in priority order'), 'transport-rules');
@@ -31,11 +33,16 @@ test('pane headings pick the specific portal page', () => {
   assert.equal(panePortal('mb-recipient', 'General', 'mailbox'), 'mailboxes');
 });
 
-test('panel() puts the portal button under every pane heading, not only at the bottom', () => {
+test('panel() puts the portal links in a labelled block at the bottom of every pane (owner rule 2026-12-07)', () => {
   const app = read('public/app.js');
   assert.match(app, /const panel = \(\.\.\.kids\) => foldPane\(addPanePortal\(/);
   assert.match(app, /text: `Open in portal: \$\{main\.name\}`/);
-  assert.match(app, /function reportSection\(s\) \{\n  const main = \(s\.portals/);
+  assert.match(app, /el\('div', \{ class: 'pane-portal-label', text: 'Portal links:' \}\)/);
+  assert.match(app, /node\.append\(portalLinksBlock\(item\.links\)\)/);
+  assert.match(app, /reportPortals\(s\.portals\),\n    main \? portalLinksBlock\(\[main\]\) : null\)\);/);
+  // Nothing goes under the heading any more.
+  assert.doesNotMatch(app, /anchor\.after\(bar\)|h2'\)\?\.after\(el\('div', \{ class: 'row pane-portal'/);
+  assert.match(read('public/styles.css'), /\.panel > \.pane-portal\{order:999;/);
 });
 
 test('report downloads show progress, the saved file name, or the error', () => {

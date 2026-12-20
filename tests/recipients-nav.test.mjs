@@ -6,6 +6,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PAGES, isPage } from '../lib/pages.js';
+import { authPolicyWords } from '../lib/auth-policy.js';
 import { pageApplies, reportApplies, recipientType, graphGroupType, PAGE_SCOPE } from '../lib/recipient-types.js';
 import { buildMailboxView } from '../lib/mailbox.js';
 import { DEMO_ORG, DEMO_RECIPIENTS, demoRecipient } from '../lib/demo.js';
@@ -175,7 +176,7 @@ test('every COMPLIANCE page is organization-wide: Compliance and Auditing/Loggin
   const html = read('public/index.html');
   assert.doesNotMatch(html, /<span>COMPLIANCE<\/span>/);
   assert.match(html, /class="nav-group nav-item"[^>]*data-group="compliance"/);
-  for (const id of ['dlp', 'labels', 'retention-cc', 'ediscovery', 'compliance-admin']) {
+  for (const id of ['dlp', 'labels', 'retention-cc', 'ediscovery', 'retention-map', 'holds']) {
     const page = PAGES.find(p => p.id === id);
     assert.equal(page.section, 'Organization', id);
     assert.equal(page.group, 'Compliance', id);
@@ -186,7 +187,7 @@ test('every COMPLIANCE page is organization-wide: Compliance and Auditing/Loggin
   // The rail lists the Compliance children right after the group button.
   const rail = [...html.matchAll(/data-(?:view|group)="([^"]+)"/g)].map(m => m[1]);
   const at = rail.indexOf('compliance');
-  assert.deepEqual(rail.slice(at + 1, at + 6), ['dlp', 'labels', 'retention-cc', 'ediscovery', 'compliance-admin']);
+  assert.deepEqual(rail.slice(at + 1, at + 7), ['dlp', 'labels', 'retention-cc', 'ediscovery', 'retention-map', 'holds']);
   // Auditing and logging: the unified audit log and the Exchange admin audit log.
   const logs = rail.indexOf('auditing-logging');
   assert.deepEqual(rail.slice(logs + 1, logs + 3), ['audit', 'changes']);
@@ -194,14 +195,16 @@ test('every COMPLIANCE page is organization-wide: Compliance and Auditing/Loggin
   assert.match(read('public/nav-sections.js'), /nav-group-collapsed/);
 });
 
-test('Organization > Access and assignments holds User roles, Admin roles, Role assignments and scopes, and App access', () => {
+test('Organization > Access and assignments holds User Roles, Exchange Admin Roles, PIM elevation to Exchange roles, PIM access matrix, Purview and Defender Groups, Role assignments and scopes, and App Access', () => {
   const ids = PAGES.map(p => p.id);
   const at = ids.indexOf('user-roles');
-  assert.deepEqual(ids.slice(at, at + 4), ['user-roles', 'admin-roles', 'role-assignments', 'app-rbac']);
-  for (const id of ids.slice(at, at + 4)) assert.equal(PAGES.find(p => p.id === id).group, 'Access and assignments', id);
+  assert.deepEqual(ids.slice(at, at + 7), ['user-roles', 'admin-roles', 'pim-exchange', 'pim-matrix', 'compliance-admin', 'role-assignments', 'app-rbac']);
+  for (const id of ids.slice(at, at + 7)) assert.equal(PAGES.find(p => p.id === id).group, 'Access and assignments', id);
   const rail = [...read('public/index.html').matchAll(/data-(?:view|group)="([^"]+)"/g)].map(m => m[1]);
   const g = rail.indexOf('access-and-assignments');
-  assert.deepEqual(rail.slice(g + 1, g + 5), ['user-roles', 'admin-roles', 'role-assignments', 'app-rbac']);
+  assert.deepEqual(rail.slice(g + 1, g + 8), ['user-roles', 'admin-roles', 'pim-exchange', 'pim-matrix', 'compliance-admin', 'role-assignments', 'app-rbac']);
+  // Page names as the owner set them on 2026-11-30 (the addresses stay the same, so bookmarks and favorites still work).
+  assert.deepEqual(['user-roles', 'admin-roles', 'compliance-admin', 'app-rbac'].map(id => PAGES.find(p => p.id === id).title), ['User Roles', 'Exchange Admin Roles', 'Purview and Defender Groups', 'App Access']);
   const ps = read('server/Invoke-Ex360Command.ps1');
   const block = ps.slice(ps.indexOf("$Mode -eq 'exoroles'"), ps.indexOf("$Mode -eq 'adminaudit'"));
   for (const c of ['Get-RoleGroup', 'Get-RoleAssignmentPolicy', 'Get-ManagementRoleAssignment', 'Get-ManagementScope', 'Get-ServicePrincipal', 'Get-Ex360AppAccessPolicies']) assert.match(block, new RegExp(c), c);
@@ -234,17 +237,69 @@ test('Recipient properties > Message trace is merged into Troubleshoot > Trace a
   assert.doesNotMatch(read('public/index.html'), /mb-trace/);
   const app = read('public/app.js');
   assert.doesNotMatch(app, /'mb-trace'/);
-  assert.match(app, /#trace\?\$\{field\}=\$\{encodeURIComponent\(mailbox\.primary\)\}&days=10&run=1/, 'the Recipient pane opens Trace a message, filled in and run');
+  assert.match(app, /#mb-messages\?\$\{field\}=\$\{encodeURIComponent\(mailbox\.primary\)\}&days=10&run=1/, 'the Recipient pane opens Message trace (which now holds Trace a message), filled in and run');
   assert.match(app, /traceLink\('recipient', 'Trace mail received'\)/);
   assert.match(app, /traceLink\('sender', 'Trace mail sent'\)/);
   assert.match(app, /form\.requestSubmit\(\)/);
+});
+
+test('Organization > Mail-Flow holds Mail Flow Rules, Rule test and Connectors', () => {
+  const html = read('public/index.html');
+  assert.match(html, /class="nav-group nav-item" aria-expanded="true" data-group="mail-flow"><span data-nav-icon="route"><\/span><span class="nav-group-text">Mail-Flow<\/span>/);
+  const rail = [...html.matchAll(/data-(?:view|group)="([^"]+)"/g)].map(m => m[1]);
+  const at = rail.indexOf('mail-flow');
+  assert.deepEqual(rail.slice(at + 1, at + 4), ['rules', 'rule-test', 'connectors']);
+  for (const id of ['rules', 'rule-test', 'connectors']) {
+    assert.equal(PAGES.find(p => p.id === id).group, 'Mail-Flow', id);
+    assert.match(html, new RegExp(`data-view="${id}" class="nav-item nav-child"`), id);
+  }
+  assert.equal(PAGES.find(p => p.id === 'rules').title, 'Mail Flow Rules');
+  // Places that tell people to open the page use its current name (the lowercase phrase is still fine for the rules themselves).
+  const app = read('public/app.js');
+  assert.match(app, /are on Mail Flow Rules\.`\), el\('a', \{ class: 'btn primary', href: '#rules', text: 'Open Mail Flow Rules' \}\)/);
+  assert.doesNotMatch(app, /are on Mail flow rules\.|text: 'Open Mail flow rules'/);
+  const content = read('lib/content.js');
+  assert.match(content, /Domains and DNS, Mail Flow Rules, Security policies/);
+  assert.doesNotMatch(content, /Domains and DNS, Mail flow rules/);
+  const readme = read('README.md');
+  assert.match(readme, /### Organization > Mail-Flow\n\n\| Page \| What it does \|\n\| --- \| --- \|\n\| Mail Flow Rules \|[^\n]*\n\| Rule test \|[^\n]*\n\| Connectors \|/);
+  assert.match(readme, /\| Exchange Admin Roles \|[^\n]*\n\| Purview and Defender Groups \|/);
+  assert.match(html, />Mail Flow Rules<\/a>/);
+});
+
+test('Org Config is a page and a group holding its four pages; Legacy Protocol Retirement is under Mail-Flow', () => {
+  const html = read('public/index.html');
+  assert.match(html, /<a data-group="org-config" href="#config" data-view="config" class="nav-item nav-group">.*Org Config<\/span>.*nav-chevron/);
+  const rail = [...html.matchAll(/data-view="([^"]+)"/g)].map(m => m[1]);
+  const at = rail.indexOf('config');
+  const kids = ['config-org', 'config-auth', 'config-mrm', 'config-mailbox'];
+  assert.deepEqual(rail.slice(at + 1, at + 5), kids);
+  // Names exactly as the owner wrote them (2026-11-30); the old #config and #legacy addresses still open.
+  assert.deepEqual(kids.map(id => PAGES.find(p => p.id === id).title), ['Organization and authentication', 'Authentication policies (basic auth per protocol)', 'Exchange retention (MRM) policies', 'Mailbox policies']);
+  for (const id of kids) {
+    assert.equal(PAGES.find(p => p.id === id).group, 'Org Config', id);
+    assert.match(html, new RegExp(`data-view="${id}" class="nav-item nav-child"`), id);
+  }
+  assert.equal(PAGES.find(p => p.id === 'config').title, 'Org Config');
+  const flow = rail.indexOf('connectors');
+  assert.equal(rail[flow + 1], 'legacy');
+  assert.equal(PAGES.find(p => p.id === 'legacy').title, 'Legacy Protocol Retirement');
+  assert.equal(PAGES.find(p => p.id === 'legacy').group, 'Mail-Flow');
+  // Each part has exactly its own pane, reads nothing new (it loads the org read like #config), and links to its own portal.
+  const app = read('public/app.js');
+  for (const [part, heading] of [['org', 'Organization and authentication'], ['auth', 'Authentication policies \\(basic auth per protocol\\)'], ['mrm', 'Exchange retention \\(MRM\\) policies'], ['mailbox', 'Mailbox policies']]) {
+    assert.match(app, new RegExp(`if \\(part === '${part}'\\) root\\.append\\(panel\\(h2\\('${heading}'\\)`), part);
+    assert.match(app, new RegExp(`'config-${part}': \\(\\) => renderConfigPart\\('${part}'\\)`), part);
+  }
+  assert.match(app, /'sec-enhanced', 'config-org', 'config-auth', 'config-mrm', 'config-mailbox', 'health'/, 'the Org Config page only links, so it does not wait for the org read');
+  assert.match(authPolicyWords().text, /Organization and authentication \(under Org Config\) shows the default\./);
 });
 
 test('Organization pages are in the set order, and On-premises is its own section', () => {
   const html = read('public/index.html');
   const org = html.slice(html.indexOf('data-section="organization"'), html.indexOf('data-section="single-recipient"'));
   const top = org.split('\n').filter(l => /class="nav-(item|group)/.test(l) && !/nav-child/.test(l)).map(l => (l.match(/data-view="([^"]+)"/) || l.match(/data-group="([^"]+)"/))[1]);
-  assert.deepEqual(top, ['review', 'health', 'mailboxes', 'mail-enabled-groups', 'rules', 'access-and-assignments', 'compliance', 'security', 'domains', 'connectors', 'config', 'licenses', 'migrations', 'auditing-logging']);
+  assert.deepEqual(top, ['review', 'health', 'mailboxes', 'mail-enabled-groups', 'email-apps', 'mail-flow', 'access-and-assignments', 'compliance', 'security', 'defender-ops', 'domains', 'config', 'licenses', 'migrations', 'auditing-logging']);
   assert.doesNotMatch(org, /data-view="onprem"/);
   assert.match(html, /data-section="on-premises"><span>ON-PREMISES<\/span>[\s\S]*?data-view="onprem"/);
   assert.equal(PAGES.find(p => p.id === 'onprem').section, 'On-premises');
@@ -261,18 +316,35 @@ test('every "Where this is changed" pane is collapsible and starts collapsed', (
   assert.match(read('public/styles.css'), /\.where-changed > summary/);
 });
 
-test('Security policies: Which policy wins on the parent, each kind of policy on its own page under it', () => {
+// Owner, 2026-11-29: "Change ORGANIZATION -> Security Policies to 'Threat Policies', then ... shuffle existing pages into the
+// groups like in screenshot#2 ... There will be ... Policies and ... Rules. Each will have 5 pages below that." and
+// "have a separate page under 'Tenant Allow/Block Lists' for each tab".
+test('Threat policies: Policies and Rules groups with 5 pages each, and a page per Tenant Allow/Block Lists tab', () => {
   const html = read('public/index.html');
   const rail = [...html.matchAll(/data-view="([^"]+)"/g)].map(m => m[1]);
   const at = rail.indexOf('security');
-  const kids = ['sec-antispam', 'sec-antiphish', 'sec-antimalware', 'sec-safelinks', 'sec-safeattach', 'sec-outbound', 'sec-connection', 'sec-quarantine'];
-  assert.deepEqual(rail.slice(at + 1, at + 9), kids);
-  for (const id of kids) assert.equal(PAGES.find(p => p.id === id).group, 'Security policies', id);
-  assert.match(html, /data-group="security-policies" href="#security" data-view="security" class="nav-item nav-group"/);
+  const policies = ['sec-antiphish', 'sec-antispam', 'sec-antimalware', 'sec-safeattach', 'sec-safelinks'];
+  const tabs = ['tabl-senders', 'tabl-spoof', 'tabl-urls', 'tabl-files', 'tabl-ips', 'tabl-teams'];
+  const rules = ['sec-tabl', 'sec-emailauth', 'sec-advdelivery', 'sec-enhanced', 'sec-quarantine'];
+  assert.deepEqual(rail.slice(at + 1, at + 18), [...policies, 'sec-tabl', ...tabs, ...rules.slice(1), 'defender-ops']);
+  assert.equal(PAGES.find(p => p.id === 'security').title, 'Threat policies');
+  for (const id of policies) assert.equal(PAGES.find(p => p.id === id).group, 'Threat policies > Policies', id);
+  for (const id of rules) assert.equal(PAGES.find(p => p.id === id).group, 'Threat policies > Rules', id);
+  for (const id of tabs) assert.equal(PAGES.find(p => p.id === id).group, 'Threat policies > Rules > Tenant Allow/Block Lists', id);
+  assert.deepEqual(tabs.map(id => PAGES.find(p => p.id === id).title), ['Domains & addresses', 'Spoofed senders', 'URLs', 'Files', 'IP addresses', 'Teams senders']);
+  assert.deepEqual(policies.map(id => PAGES.find(p => p.id === id).title), ['Anti-phishing', 'Anti-spam', 'Anti-malware', 'Safe Attachments', 'Safe Links']);
+  assert.deepEqual(rules.map(id => PAGES.find(p => p.id === id).title), ['Tenant Allow/Block Lists', 'Email authentication settings', 'Advanced delivery', 'Enhanced filtering', 'Quarantine policies']);
+  assert.match(html, /data-group="threat-policies" href="#security" data-view="security" class="nav-item nav-group"/);
+  assert.match(html, /class="nav-group nav-item nav-child" data-depth="1" aria-expanded="true" data-group="threat-policies-policies">.*Policies<\/span>/);
+  assert.match(html, /class="nav-group nav-item nav-child" data-depth="1" aria-expanded="true" data-group="threat-policies-rules">.*Rules<\/span>/);
+  assert.match(html, /data-group="tenant-allow-block-lists" href="#sec-tabl" data-depth="2" data-view="sec-tabl" class="nav-item nav-child nav-group"/);
+  for (const id of policies) assert.match(html, new RegExp(`data-depth="2" data-view="${id}"`));
+  for (const id of tabs) assert.match(html, new RegExp(`data-depth="3" data-view="${id}"`));
+  assert.doesNotMatch(html, /data-view="sec-outbound"|data-view="sec-connection"|Security policies/);
   const app = read('public/app.js');
-  const parent = app.slice(app.indexOf('function renderSecurity()'), app.indexOf('function renderSecurityArea('));
+  assert.match(app, /'sec-outbound': 'sec-antispam', 'sec-connection': 'sec-antispam'/, 'old links land on Anti-spam');
+  const parent = app.slice(app.indexOf('function renderSecurity()'), app.indexOf('function renderConfig('));
   assert.match(parent, /h2\('Which policy wins'\)/);
-  assert.doesNotMatch(parent, /policyTable\(/, 'no policy panes on the parent page');
   assert.match(read('public/nav-sections.js'), /group\.tagName === 'A'/);
 });
 

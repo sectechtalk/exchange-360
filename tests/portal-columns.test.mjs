@@ -12,7 +12,6 @@ test('tables use the portal column names', () => {
     "['Domain name', 'Status']", // M365 admin center > Settings > Domains
     "['Name', 'Toggle', 'Status']", // Defender > Email authentication settings > DKIM
     "['Service', 'Health']", // M365 admin center > Health > Service health
-    "['Name', 'Status', 'Priority', 'Type']", // Defender threat policy lists
     "['Time received', 'Subject', 'Sender', 'Quarantine reason', 'Release status', 'Policy type', 'Expires', 'Recipient', 'Sender address override reason', 'Released by']", // Defender > Quarantine
     "['Date', 'Sender', 'Recipient', 'Subject', 'Status']", // EAC > Message trace
     "['Name', 'Status', 'Data consistency score', 'Percentage synced', 'Total', 'Synced', 'Finalized', 'Failed']", // EAC > Migration batches
@@ -26,8 +25,6 @@ test('tables use the portal column names', () => {
     "['Display name', 'Email address', 'Type']", // EAC > Resources (read live)
     "['Name', 'Description', 'Roles']", // EAC > Roles > User roles (read live)
     "['Name', 'Type', 'Associated administrator']", // EAC > Migration > Endpoints (read live)
-    "['Policy name', 'Last updated']", // Defender > Quarantine policies (read live)
-    "['Value', 'Action', 'Override verdicts', 'Modified by', 'Last updated', 'Last used date', 'Remove on', 'Notes']", // Defender > Tenant Allow/Block List > Domains & addresses (read live)
     "['Name', 'Priority', 'Mode', 'Policy sync status', 'Last modified']", // Purview > DLP policies (read live)
     "['Name', 'Priority', 'Scope', 'Created by', 'Last modified']", // Purview > Sensitivity labels (read live)
     "['Name', 'Priority', 'Policy sync status', 'Created by', 'Last modified']", // Purview > Label publishing policies (read live)
@@ -37,6 +34,27 @@ test('tables use the portal column names', () => {
     "['Name', 'Type', 'Roles', 'Users', 'Security groups']", // Purview > Role groups (read live)
     "['Date (UTC)', 'IP Address', 'User', 'Record type', 'Activity', 'Item']", // Purview > Audit
   ]) assert.ok(app.includes(header), header);
+});
+
+// Threat policies (2026-11-29): the portal's columns in the portal's order, with Health added right after Status the
+// way Connectors adds it (owner: "Enrich each of these pages the same way you did connectors").
+test('Threat policies pages keep the Defender portal columns, with Health after Status', () => {
+  const threat = readFileSync(new URL('../public/threat-pages.js', import.meta.url), 'utf8');
+  for (const header of [
+    "['Name', 'Status', 'Health', 'Priority', 'Type']", // Defender > Anti-spam policies: Name, Status, Priority, Type (read live)
+    "['Name', 'Status', 'Health', 'Priority', 'Last modified']", // Defender > Anti-phishing (read live)
+    "['Name', 'Status', 'Health', 'Priority']", // Defender > Anti-malware, Safe Attachments, Safe Links (read live)
+    "['Policy name', 'Health', 'Last updated']", // Defender > Quarantine policies: Policy name, Last updated (read live)
+    "['Value', 'Action', 'Health', 'Override verdicts', 'Modified by', 'Last updated', 'Last used date', 'Remove on', 'Notes']", // TABL > Domains & addresses, URLs, Files (read live)
+    "['Value', 'Action', 'Health', 'Modified by', 'Last updated', 'Remove on', 'Notes']", // TABL > IP addresses (read live)
+    "['Spoofed user', 'Sending infrastructure', 'Spoof type', 'Action', 'Health']", // TABL > Spoofed senders (read live)
+    "['Name', 'Accepted domain', 'Domain Type', 'Status', 'Health', 'Toggle']", // Email authentication settings > DKIM (read live)
+    "['Trusted sealers', 'Health']", // Email authentication settings > ARC (read live)
+    "['Display name', 'Email', 'Health']", // Advanced delivery > SecOps mailbox (read live)
+    "['Value', 'Type', 'Health', 'Date']", // Advanced delivery > Phishing simulation (read live)
+    "['Connector Name', 'Enhanced filtering', 'Health', 'Applies To']", // Enhanced filtering (read live)
+  ]) assert.ok(threat.includes(header), header);
+  for (const old of ["'Applies to', 'Last changed'", "'Quarantine notifications', 'Used by'", "'IP addresses to skip'", "'Simulation URLs to allow'", "'SecOps mailboxes'", "'Trusted ARC sealer'"]) assert.ok(!threat.includes(old), old);
 });
 
 test('columns Ex360 invented are gone from the portal-matched tables', () => {

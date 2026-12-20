@@ -15,7 +15,7 @@ test('the six new pages sit under Single recipient, in the rail and in the app',
   for (const id of NEW) {
     assert.equal(PAGES.find(p => p.id === id)?.section, 'Single recipient', id);
     assert.match(html, new RegExp(`data-view="${id}"`), id);
-    assert.match(app, new RegExp(`'${id}': \\(\\) => guard`), id);
+    assert.match(app, new RegExp(`'${id}': \\(\\) => (guard|\\(everyPlaceApplies|\\{)`), id);
   }
   assert.equal(pageApplies('mb-devices', 'group').applies, false);
   assert.equal(pageApplies('mb-messages', 'group').applies, true);
@@ -25,7 +25,7 @@ test('the six new pages sit under Single recipient, in the rail and in the app',
 test('the reads behind them are reads only', () => {
   const ps = read('server/Invoke-Ex360Command.ps1');
   const block = ps.slice(ps.indexOf("$Mode -eq 'recipientextra'"), ps.indexOf("$Mode -eq 'ipps'"));
-  for (const c of ['Get-MobileDevice', 'Get-MailboxFolderStatistics', 'Get-MailboxFolderPermission', 'Search-AdminAuditLog -ObjectIds']) assert.match(block, new RegExp(c), c);
+  for (const c of ['Get-MobileDevice', 'Get-MailboxFolderStatistics', 'Get-MailboxFolderPermission', 'Search-Ex360AdminChanges -ObjectIds']) assert.match(block, new RegExp(c), c);
   assert.doesNotMatch(block, /\b(Set|New|Remove|Add|Enable|Disable|Update)-[A-Z]/);
 });
 

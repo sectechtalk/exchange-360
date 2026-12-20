@@ -8,4 +8,6 @@
     catch { theme = 'light'; }
   }
   root.document.documentElement.dataset.theme = theme;
+  // Hide navigation (favorites.js): fold the left pane before the first paint, so it does not flash open.
+  try { if (root.localStorage.getItem('ex360/nav/hidden') === '1') root.document.documentElement.classList.add('nav-hidden'); } catch { /* storage blocked */ }
 })(window);

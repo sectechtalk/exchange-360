@@ -90,7 +90,7 @@ export function renderSnapshots(ctx) {
       }
     };
     start.addEventListener('click', () => busy(start, 'Starting snapshot…', async () => {
-      const job = await getJson('/api/snapshots/start', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ label: label.value.trim() }) });
+      const job = await getJson('/api/snapshots/start', { method: 'POST', headers: { 'x-ex360-request': '1', 'content-type': 'application/json' }, body: JSON.stringify({ label: label.value.trim() }) });
       view.startedHere = true;
       show(job);
       if (job.state === 'running') poll(show);

@@ -35,6 +35,8 @@ If one of them still fails (for example Conditional Access asks for fresh MFA fo
 
 A Purview token only replaces the Graph token when it really contains all six Purview scopes, so a half-consented tenant keeps its working Graph sign-in.
 
+The five device reads are left out of this chain on purpose. See **Device, risk and Defender hunting reads** below.
+
 ## Two tokens
 
 Graph and Exchange Online are different resource audiences. One token cannot carry both.
@@ -81,7 +83,7 @@ Do not add the permissions below to the first Graph sign-in until they are on th
 
 `Connect-IPPSSession -AccessToken` is a real parameter (ExchangeOnlineManagement 3.8.0-Preview1 and later; the image has 3.11.1). Microsoft Learn says the parameter is used with Organization, DelegatedOrganization, or UserPrincipalName depending on the token, and the default connection URI is `https://ps.compliance.protection.outlook.com/powershell-liveid/`. Learn does **not** publish a delegated permission GUID for a customer public client. There is nothing to paste into the app registration for that resource beyond requesting the scope above. The signed-in person still needs a Purview role that can run the read cmdlets. Ex360 does not use certificate app-only authentication.
 
-Graph is used wherever a delegated read exists: sensitivity labels, retention labels, eDiscovery cases, Conditional Access (`Policy.Read.All`, already granted), directory roles (`RoleManagement.Read.Directory`, already granted), incidents, alerts, and directory audit. DLP policy objects, retention compliance policies, unified audit search and Purview role groups are read with Security & Compliance PowerShell. Creating a Graph audit-log query is a POST, so Ex360 does not do it.
+Graph is used wherever a delegated read exists: sensitivity labels, retention labels, eDiscovery cases, Conditional Access (`Policy.Read.All`, already granted), directory roles (`RoleManagement.Read.Directory`, already granted), incidents, alerts, and directory audit. DLP policy objects, retention compliance policies, unified audit search and Purview role groups are read with Security & Compliance PowerShell. Creating a Graph audit-log query is a POST that creates a query object, so Ex360 does not do it. The one Graph POST Ex360 sends is advanced hunting (`POST /security/runHuntingQuery`), which runs a read-only KQL query and creates nothing.
 
 ### New delegated permissions
 
@@ -100,16 +102,48 @@ Add these on application `your-client-id`. Identifiers are the delegated permiss
 
 `Policy.Read.All` (`572fea84-0151-49b2-9301-11cb16974376`) and `RoleManagement.Read.Directory` (`741c54c3-0c1e-44a1-818b-3f97ab4e8c83`) are already on the first sign-in. Conditional Access and Entra directory roles use those. They are not new.
 
+### Device, risk and Defender hunting reads (added 28 November 2026)
+
+Lockouts and quarantine, Mail clients and devices, and Messaging apps add five delegated Microsoft Graph permissions. All five are read-only and need admin consent, so they have their own sign-in, **Sign in for device reads** (`/auth/login?resource=devices`), which asks for the Graph scopes plus these five. It is never part of the automatic sign-in chain or **Connect everything**: someone who cannot grant admin consent would be stopped on Entra's "Need admin approval" page, and every other page works without these reads.
+
+A Global Administrator signs in for device reads once (the **Sign in** button next to **Device reads not connected** in the top bar, or **Sign in for device reads** on **Setup steps** at `http://localhost:8360/#setup`), ticks **Consent on behalf of your organization** on Entra's **Permissions requested** screen, and clicks **Accept**. If Entra does not show that box (the administrator already consented for themselves), use **Grant for the organization (admin)** on the same Setup row: it forces the consent screen. When the administrator is a different account from the person signed in to Ex360, Ex360 keeps the signed-in person's connections, renews their Graph token so it picks up the new consent, and says so at the top of the page. After that Entra puts every consented scope in each Graph token for this app, so everyone's normal **Sign in** carries them. The Setup steps row **Device, risk and Defender hunting reads** passes when the token holds all five. Identifiers are the delegated permission ids from the Microsoft Graph permissions reference, checked 2026-11-28.
+
+| Resource | Permission | Delegated id | Why |
+| --- | --- | --- | --- |
+| Microsoft Graph | DeviceManagementManagedDevices.Read.All | `314874da-47d6-4978-88dc-cf0d37f0bb82` | Intune devices: compliance, management state (wipe or retire pending), device actions, Exchange access, primary user, and the apps Intune discovered on each device (`GET /beta/deviceManagement/managedDevices/{id}?$expand=detectedApps`: v1.0 has no detectedApps; beta is what the Intune admin center's Discovered apps page reads; first 15 devices). |
+| Microsoft Graph | DeviceManagementConfiguration.Read.All | (see Entra) | Outlook on this PC > Run it remotely: finds the `ex360-outlook` Intune remediation (`GET /beta/deviceManagement/deviceHealthScripts`) and reads its result on one device (`.../deviceRunStates`). Asked for only by **Sign in for remote run**. |
+| Microsoft Graph | DeviceManagementManagedDevices.PrivilegedOperations.All | (see Entra) | Outlook on this PC > Run it remotely: `POST /beta/deviceManagement/managedDevices/{id}/initiateOnDemandProactiveRemediation`, the one device action in Exchange 360. Server-side it runs only a remediation named `ex360-outlook*`, only after the page's confirmation (server/intune-run.mjs). |
+| Microsoft Graph | DeviceManagementApps.Read.All | `4edf5f54-4666-44af-9de9-0144fb4b6e8c` | Intune app protection registrations for Outlook and other protected apps, and why one is flagged. |
+| Microsoft Graph | IdentityRiskyUser.Read.All | `d04bb851-cb7c-4146-97c7-ca3e71baf56c` | Identity Protection user risk for the person, and every user at risk. Needs Microsoft Entra ID P2. |
+| Microsoft Graph | ThreatHunting.Read.All | `b152eca8-ea73-4a48-8c98-1a6742673d99` | Advanced hunting: `DeviceInfo.MitigationStatus` (isolated or contained devices), `DeviceLogonEvents` (the person's devices and failed Windows sign-ins), `DisruptionAndResponseEvents` (accounts contained by automatic attack disruption) and, for accounts synced from Active Directory, `IdentityDirectoryEvents` (Active Directory lockouts). Queries only read. |
+| Microsoft Graph | ReportSettings.Read.All | `84fac5f4-33a9-4100-aa38-a20c6d29e5e7` | Whether Microsoft 365 reports hide user names, so the Email apps usage report can be read correctly. |
+
+These pages also read, with permissions already on the first sign-in (no new consent):
+
+| Read | Permission | Used for |
+| --- | --- | --- |
+| `GET /users/{id}` (`signInSessionsValidFromDateTime`, `lastPasswordChangeDateTime`, `passwordPolicies`, `licenseAssignmentStates`, `securityIdentifier`) and `GET /users/{id}?$select=passwordProfile` | User.Read.All | Revoked sessions, password expiry, licence errors, and the account's Windows SID for hunting. |
+| `GET /users/{id}/licenseDetails` and `GET /subscribedSkus` | User.Read.All, Organization.Read.All | Whether an Exchange Online mailbox plan is on, and whether its subscription is still active. |
+| `GET /domains/{domain}` | Domain.Read.All | `passwordValidityPeriodInDays` for the UPN's domain. |
+| `GET /reports/authenticationMethods/userRegistrationDetails/{id}` | AuditLog.Read.All | MFA and self-service password reset registration. Needs Microsoft Entra ID P1 or P2 and Reports Reader, Security Reader, Security Administrator or Global Reader. |
+| `GET /auditLogs/signIns` (v1.0) and `GET /beta/auditLogs/signIns` filtered on `signInEventTypes/any(t: t eq 'nonInteractiveUser')` | AuditLog.Read.All | Stopped sign-ins, including background sign-ins such as a phone mail app renewing its token. Background sign-ins are only on beta. Needs Microsoft Entra ID P1 or P2. |
+| `GET /admin/serviceAnnouncement/issues` | ServiceHealth.Read.All | Open Microsoft incidents on Exchange Online, Microsoft Entra and Intune. |
+| `GET /reports/getEmailAppUsageAppsUserCounts`, `getEmailAppUsageVersionsUserCounts`, `getEmailAppUsageUserDetail` | Reports.Read.All | Graph answers with a short-lived download link on `reports.office.com`. Ex360 follows it by hand without the Graph token, and only over HTTPS. |
+
+Not requested on purpose: the Microsoft Defender for Endpoint API `Machine.ReadWrite` permission. Its machine actions list would show isolation directly, but the permission can also isolate and release devices. Ex360 reads isolation from advanced hunting instead.
+
+Exchange Online needs nothing new for these pages. They run on the existing `Exchange.Manage` token: `Get-Recipient`, `Get-OrganizationConfig` (with `-RetrieveEwsOperationAccessPolicy` for the EWS allowed app list), `Get-BlockedSenderAddress`, `Get-CASMailbox`, `Get-TransportConfig`, `Get-Mailbox`, `Get-MailboxStatistics`, `Get-MobileDevice`, `Get-MobileDeviceStatistics`, `Get-ActiveSyncOrganizationSettings`, `Get-ActiveSyncDeviceAccessRule`, `Get-OwaMailboxPolicy`, `Get-User` and `Get-MessageTraceV2`. The quarantine check also runs `Get-QuarantineMessage`, which needs Global Reader, Security Reader, Security Operator, Quarantine Administrator or Security Administrator. A cmdlet your Exchange roles do not include is never loaded into your session; the page shows **Not authorized** with the cmdlet's name. View-Only Organization Management (part of Global Reader) includes these.
+
 ## What Ex360 will not do
 
-There is no app-only identity, no client secret, and no certificate. v1 does not write to the tenant. Pages use GET. The only POST is the local Outlook collector, and it posts to the container, not to Microsoft.
+There is no app-only identity, no client secret, and no certificate. v1 does not write to the tenant. Pages use GET, except **Take snapshot** on Config snapshots, which posts to the container to start a read-only snapshot. The server's requests to Microsoft are GETs, plus two POSTs that change nothing in the tenant: the advanced hunting query (`POST /security/runHuntingQuery`, read-only KQL) and the token requests to Entra's token endpoint. Outside Microsoft, Config snapshots can save a snapshot file to snapshotStore (`POST /api/ex360/snapshots`), and the local Outlook collector and the MCP bridge post to the container. `tests/get-only.test.mjs` checks the server and page source for any other write it can see: a write method as a literal, from a variable, as a `method` shorthand, or through a request helper. It is a source check, not a proof.
 
 ## Config review, Recipients, Trace a message and Quarantine
 
 These four pages, added on 19 November 2026, need no new permission and no tenant change. They reuse the same `Exchange.Manage` token and the same read-only PowerShell script, which only runs `Get-` and `Search-` cmdlets (a test fails the build otherwise). What the signed-in person can see still depends on their Exchange role:
 
 - Organization settings, recipients and message trace: Global Reader or View-Only Organization Management is enough.
-- Quarantine: `Get-QuarantineMessage` needs Security Reader, Quarantine Administrator, Security Administrator or Global Administrator. Without one, the page says **Not authorized**.
+- Quarantine: `Get-QuarantineMessage` needs Global Reader, Security Reader, Security Operator, Quarantine Administrator, Security Administrator or Global Administrator. Without one, the page says **Not authorized**.
 - Safe Links, Safe Attachments and preset Defender policies need Microsoft Defender for Office 365 in the tenant. Without it those reads say **License required**.
 
 Recipients also reads `accountEnabled` for up to 50 shared mailboxes from Microsoft Graph with the existing User.Read.All permission, to say whether direct sign-in is blocked.

@@ -4,7 +4,7 @@
 // the browser; nothing is uploaded, sent or saved. The engine is lib/nexthop.js, the report lib/nexthop-report.js.
 import { predict, checkExport, orgOf, items, topologyRows, topologyStages, TOPOLOGY_OUTSIDE, nextHopText, stepPortalKinds, VERDICTS, AUTH_RESULTS, MESSAGE_KINDS } from '/lib/nexthop.js';
 import { portalLinks, linkTitle } from '/lib/object-links.js';
-import { sampleExport, SAMPLE_MAILBOX } from '/lib/nexthop-sample.js';
+import { sampleExport, SAMPLE_MAILBOX, SECTION_META } from '/lib/nexthop-sample.js';
 import { SCENARIOS } from '/lib/nexthop-scenarios.js';
 import { nextHopMhtml, nextHopFileName } from '/lib/nexthop-report.js';
 import { inputFromMessage } from '/lib/message-input.js';
@@ -12,6 +12,12 @@ import { parseMessageFile } from '/lib/message.js';
 import { messagePathPanel } from './message-path-view.js';
 import { portalBlock, chipClass, chipText } from './portal-block.js';
 import { openDetails } from './grid.js';
+import { compareRun, compareQuery, pickTraceRow, compareRecipient, inputFromTrace, alignSteps } from '/lib/compare.js';
+import { traceOutcome, formatUtc } from '/lib/trace.js';
+import { analyze, explainField } from '/lib/analyzer.js';
+import { shareCopy } from '/lib/redact.js';
+import { SAMPLES } from '/lib/samples.js';
+import { headersCompare } from '/lib/headers-compare.js';
 
 const STATUS_WORDS = { ok: 'Read', empty: 'Read, none configured', error: 'Error', unavailable: 'Not available', skipped: 'Skipped', missing: 'Not in the file' };
 const TONE_TAG = { ok: ['ok', 'OK'], info: ['info', 'INFO'], medium: ['medium', 'CHECK'], high: ['high', 'STOP'] };
@@ -20,7 +26,13 @@ const EXPORT_COMMAND = 'cd $HOME\\exchange-360\npwsh -File .\\export\\Export-Mai
 // Kept for the visit, so leaving the page and coming back keeps the configuration, the form and the last result.
 // It is also saved in this browser (IndexedDB, on your PC only), so a refresh comes back to the same configuration
 // and form instead of an empty page. "Close" removes it.
-const nh = { cfg: null, label: '', fileName: '', input: null, result: null, restored: false };
+const nh = { cfg: null, label: '', fileName: '', input: null, result: null, restored: false, messageId: '', compare: null, pendingTrace: null, headers: null };
+
+// Message trace > a message's details > Compare with NextHop: the trace record and its events are handed over here,
+// and NextHop fills the test message from them, predicts, and sets the prediction beside what really happened.
+export function queueTraceCompare(row, events) {
+  nh.pendingTrace = { row, events: events || [] };
+}
 const STORE = { db: 'ex360-nexthop', table: 'state', key: 'current' };
 
 function idb() {
@@ -332,13 +344,17 @@ export function renderNextHop(ctx) {
       if (r.objects.length) {
         kids.push(el('h3', { text: 'Objects' }));
         kids.push(el('ul', { class: 'tg-name-list' }, ...r.objects.map(o => el('li', {}, r.kind ? portalAnchor(o.name, r.kind, { ...o }) : o.name))));
+      } else if (r.status === 'missing') {
+        kids.push(note('This configuration has no data for this area. It was read before Exchange 360 added the area, or it came from an older export file. To fill it, expand the Configuration pane and click Read the live tenant again.'));
       } else kids.push(note('Nothing configured in this area.'));
       kids.push(el('h3', { text: 'Where it is stored, shown and changed' }));
       if (r.kind) {
-        kids.push(note('The first button, marked Home, is the portal of the service that stores this kind of object. Every portal page shows some of its settings, not all of them.'));
-        kids.push(portalBlock(el, r.kind, {}, { command: false }).node);
-      }
-      const cmd = nh.cfg?.sections?.[r.key]?.command;
+        // A kind with no portal page says so ("No portal shows this ...") instead of showing an empty heading.
+        if (portalLinks(r.kind, {}).links.length) kids.push(note('The first button, marked Home, is the portal of the service that stores this kind of object. Every portal page shows some of its settings, not all of them.'));
+        kids.push(portalBlock(el, r.kind, {}, { command: !nh.cfg?.sections?.[r.key]?.command }).node);
+      } else kids.push(note('No portal page is linked for this area. The PowerShell below reads every setting.'));
+      // The command the export ran, or, when this configuration has no data for the area, the command it would run.
+      const cmd = nh.cfg?.sections?.[r.key]?.command || (r.kind ? '' : SECTION_META[r.key]?.[4]);
       if (cmd) kids.push(el('div', { class: 'ps-block' }, el('span', { class: 'ps-label', text: 'Every setting, read by the export (Exchange Online or Security & Compliance PowerShell):' }), el('pre', { class: 'report-pre ps-pre', text: `${cmd} | Format-List *` })));
       openDetails(r.title, ...kids);
     };
@@ -423,7 +439,7 @@ export function renderNextHop(ctx) {
     return panel(h2('Examples'),
       p(nh.cfg.sample ? 'Ready-made test messages, each showing one part of mail flow or governance in the Contoso sample. The outcome column is predicted now. Select a row to load it into the test message and see every step.' : 'Ready-made test messages written for the Contoso sample. Against your export they run with your own settings, so outcomes differ. Select a row to load it.', 'muted'),
       table(['Example', 'What it shows', 'Predicted outcome'], rows.map(({ sc, result }) => [sc.title, sc.shows, { show: el('span', {}, el('span', { class: `report-tag ${TONE_TAG[result.tone]?.[0] || 'info'}`, text: TONE_TAG[result.tone]?.[1] || 'INFO' }), ` ${result.outcome}`), text: result.outcome }]), {
-        onRowClick: i => { nh.input = { ...blankInput(), ...rows[i].sc.input }; form.fill(nh.input); form.run(); },
+        onRowClick: i => { nh.input = { ...blankInput(), ...rows[i].sc.input }; nh.headers = null; form.fill(nh.input); form.run(); },
         rowLabel: i => `Load the example "${rows[i].sc.title}"`,
         countLabel: ['example', 'examples'],
       }));
@@ -500,14 +516,15 @@ export function renderNextHop(ctx) {
     const area = el('textarea', { id: 'nh-raw', rows: '6', spellcheck: 'false', placeholder: 'Received: from ...\nFrom: "Fabrikam Billing" <billing@fabrikam.com>\nTo: megan.bowen@contoso.com\nSubject: ...\nAuthentication-Results: ...\nX-Forefront-Antispam-Report: ...' });
     const file = el('input', { type: 'file', accept: '.eml,.msg,.txt', class: 'visually-hidden', 'aria-label': 'Message file' });
     const choose = el('button', { class: 'btn', type: 'button', text: 'Choose a .eml or .msg file' });
-    const go = el('button', { class: 'btn primary', type: 'button', text: 'Fill the form and predict' });
+    const go = el('button', { class: 'btn primary', type: 'button', text: 'Read the pasted headers and predict' });
     const out = el('div', { class: 'stack', role: 'status', 'aria-live': 'polite' });
     const show = parsed => {
-      const kids = [el('strong', { text: `Filled ${parsed.read.length} field${parsed.read.length === 1 ? '' : 's'} from the message${parsed.messageId ? ` ${parsed.messageId}` : ''}` }),
+      const kids = [el('strong', { text: `Done: filled ${parsed.read.length} field${parsed.read.length === 1 ? '' : 's'} from the message${parsed.messageId ? ` ${parsed.messageId}` : ''} and predicted its path` }),
+        p('The prediction is already under Mail flow lanes and Prediction below, so there is nothing else to click. The form below is filled in; if you change a field, click Predict again with my changes at the bottom of the form.'),
         table(['Field', 'Value', 'Read from'], parsed.read.map(r => [r.field, r.value, r.from]), { countLabel: ['field', 'fields'] })];
       if (parsed.rulesInHeaders.length) kids.push(p(`When it was delivered, the headers say these mail flow rules ran: ${parsed.rulesInHeaders.join('; ')}. Compare them with the prediction below, which uses today's configuration.`));
       for (const n of parsed.notes) kids.push(note(n));
-      kids.push(note('The prediction uses today\'s configuration. If a rule or policy changed since this message was sent, the predicted path can differ from what happened. Trace a message shows what did happen.'));
+      kids.push(note('The prediction uses today\'s configuration. If a rule or policy changed since this message was sent, the predicted path can differ from what happened. What the headers say happened (under the prediction) and Message trace show what did happen.'));
       out.replaceChildren(el('div', { class: 'callout' }, ...kids));
     };
     choose.addEventListener('click', () => { flash(choose, 'Choose a file'); file.click(); });
@@ -521,23 +538,36 @@ export function renderNextHop(ctx) {
           // A .eml keeps its body; a .msg gives the transport headers only.
           const whole = chosen.name.toLowerCase().endsWith('.msg') ? parsed.headers : new TextDecoder().decode(buf);
           area.value = whole.length > 200000 ? whole.slice(0, 200000) : whole;
-        } catch (error) { out.replaceChildren(el('div', { class: 'callout warn', text: error.message })); }
+        } catch (error) { out.replaceChildren(el('div', { class: 'callout warn', text: error.message })); return; }
+        await readAndPredict();
       });
       file.value = '';
     });
-    go.addEventListener('click', () => busy(go, 'Reading the message…', async () => {
+    // Read the message in the box, fill the form and predict. A chosen file runs this straight away, so pasting
+    // is the only case that needs the button.
+    const readAndPredict = async () => {
       await pause();
       let parsed;
       try { parsed = inputFromMessage(area.value, nh.cfg); } catch (error) { out.replaceChildren(el('div', { class: 'callout warn', text: error.message })); return; }
       nh.input = { ...blankInput(), ...parsed.input };
+      nh.messageId = parsed.messageId || '';
+      nh.compare = null;
+      // The same analysis Message hops shows. It never feeds the prediction, which stays config-only.
+      try { nh.headers = { analysis: analyze(area.value), rules: parsed.rulesInHeaders || [] }; } catch { nh.headers = null; }
       form.fill(nh.input);
+      const submit = form.querySelector('button[type="submit"]');
+      if (submit) submit.textContent = 'Predict again with my changes';
       show(parsed);
-      form.run();
-    }));
+      await form.run();
+    };
+    go.addEventListener('click', () => busy(go, 'Reading the message…', readAndPredict));
     return el('details', { class: 'stack nh-from-message' },
-      el('summary', { text: 'Fill it from a real message: paste its headers or choose a .eml file' }),
+      el('summary', { class: 'nh-from-summary' }, el('span', { text: 'Fill it from a real message: paste its headers or choose a .eml file' })),
       p('Copy the headers from Outlook (File > Properties > Internet headers) or from Message trace, or save the message as .eml. Exchange 360 reads the sender, recipients, subject, sending IP, SPF/DKIM/DMARC result and spam verdict from them, fills the form below and predicts its path. The file is read in this browser; nothing is uploaded.', 'muted'),
-      area, el('div', { class: 'row' }, go, choose, file), out);
+      el('ol', { class: 'nh-from-steps' },
+        el('li', { text: 'Choose a .eml or .msg file: Exchange 360 reads it and predicts straight away. Or paste the headers into the box and click Read the pasted headers and predict.' }),
+        el('li', { text: 'Read the result under Mail flow lanes and Prediction. The form below is filled in for you; change a field only if you want to try something else.' })),
+      el('div', { class: 'row' }, choose, file, ...Object.values(SAMPLES).map(sample => el('button', { class: 'btn sm', type: 'button', text: `Sample: ${sample.label}`, onclick: e => busy(e.currentTarget, 'Reading the sample…', async () => { area.value = sample.headers; await readAndPredict(); }) }))), area, el('div', { class: 'row' }, go), out);
   }
 
   // ---------------------------------------------------------------- Prediction
@@ -588,13 +618,53 @@ export function renderNextHop(ctx) {
 
   const resultHost = el('div', { class: 'stack' });
   const pathHost = el('div', { class: 'stack' });
+  const compareHost = el('div', { class: 'stack' });
+  const headersHost = el('div', { class: 'stack' });
+  // ---------------------------------------------------------------- What the headers say happened
+  // Shown only after a prediction filled from a real message's headers or .eml. Starts collapsed like every pane.
+  // First the places where the headers and the prediction disagree, then what Message hops shows: plain words, the
+  // hops oldest first, the verdict stamps and the findings.
+  function drawHeaders() {
+    const h = nh.headers;
+    if (!h || !nh.result) { headersHost.replaceChildren(); return; }
+    const a = h.analysis;
+    const c = headersCompare(nh.result, a, h.rules);
+    const s = a.summary || {};
+    const matchCell = m => m == null ? '—' : { show: el('span', { class: `report-tag ${m ? 'ok' : 'medium'}`, text: m ? 'Match' : 'Differs' }), text: m ? 'Match' : 'Differs' };
+    const download = el('button', { class: 'btn', type: 'button', text: 'Download redacted copy' });
+    download.addEventListener('click', () => busy(download, 'Building…', async () => {
+      const blob = new Blob([JSON.stringify(shareCopy(a), null, 2)], { type: 'application/json' });
+      const link = el('a', { href: URL.createObjectURL(blob), download: 'ex360-headers-redacted.json' });
+      link.click();
+    }).then(() => flash(download, 'Downloaded')));
+    headersHost.replaceChildren(panel(h2('What the headers say happened'),
+      p('The real message\'s headers, read in this browser, beside the prediction. The prediction above still uses configuration only; the headers show what happened when the message was delivered. Nothing is looked up or sent.', 'muted'),
+      c.differences.length
+        ? el('div', { class: 'callout warn', role: 'status' }, el('strong', { text: `${c.differences.length} difference${c.differences.length === 1 ? '' : 's'} between the headers and the prediction` }), steps(c.differences))
+        : el('div', { class: 'callout ok', role: 'status' }, el('strong', { text: 'No difference between the headers and the prediction where they can be compared' })),
+      table(['What', 'NextHop predicts', 'The headers show', 'Match'], c.rows.map(r => [r.what, r.predicted, r.headers, matchCell(r.match)]), { countLabel: ['row', 'rows'] }),
+      el('h3', { text: 'In plain words' }),
+      el('ul', { class: 'plain' }, ...(a.plainLanguage || []).map(line => el('li', { text: line }))),
+      el('h3', { text: 'Hops, oldest first' }),
+      (a.hops || []).length ? table(['#', 'Where', 'Server', 'From', 'Time', 'TLS', 'After the previous hop'], a.hops.map(hop => [String(hop.index), ({ eop: 'Exchange Online Protection', exo: 'Exchange Online', external: 'Outside Microsoft' })[hop.kind] || hop.kind, hop.by || 'unknown server', `${hop.from || '—'} ${hop.ip || ''}`.trim(), hop.date || '—', hop.tls || 'No TLS advertised', hop.delayMs != null ? `${Math.round(hop.delayMs / 1000)}s` : '—']), { countLabel: ['hop', 'hops'] }) : note('No Received lines in what was pasted.'),
+      el('h3', { text: 'Verdict stamps' }),
+      table(['Field', 'Value', 'What it means'], [
+        ['SFV', s.sfv, explainField('SFV', s.sfv)], ['CAT', s.cat, explainField('CAT', s.cat)], ['SCL', s.scl, explainField('SCL', s.scl)],
+        ['BCL', s.bcl, explainField('BCL', s.bcl)], ['PCL', s.pcl, explainField('PCL', s.pcl)],
+        ['SPF', s.spf, a.authentication?.explanation?.[0] || ''], ['DMARC', s.dmarc, ''], ['compauth', s.compauth, ''],
+      ].map(([f, v, m]) => [f, v == null || v === '' ? '—' : String(v), m || '—'])),
+      el('h3', { text: 'Findings' }),
+      table(['Severity', 'Finding', 'Detail'], (a.findings || []).map(f => [f.severity, f.title, f.detail]), { countLabel: ['finding', 'findings'] }),
+      ...c.notes.map(n => note(n)),
+      el('div', { class: 'row' }, download, el('a', { class: 'btn', href: '#hops', text: 'Open Message hops' }))));
+  }
   function drawPath() {
     pathHost.replaceChildren(nh.cfg ? messagePathPanel({ el, panel, h2, p, note, flash, busy }, nh.cfg, nh.result) : '');
   }
   function drawResult() {
     drawPath();
     const r = nh.result;
-    if (!r) { resultHost.replaceChildren(); return; }
+    if (!r) { resultHost.replaceChildren(); headersHost.replaceChildren(); return; }
     const status = el('p', { class: 'muted', role: 'status' });
     const save = el('button', { class: 'btn primary', type: 'button', text: 'Download report (.mhtml)' });
     save.addEventListener('click', () => busy(save, 'Building…', async () => {
@@ -631,6 +701,103 @@ export function renderNextHop(ctx) {
     if (r.notes.length) kids.push(el('div', { class: 'callout warn' }, el('strong', { text: 'Also' }), ...r.notes.map(n => p(n))));
     if (r.unknowns.length) kids.push(el('div', { class: 'callout warn' }, el('strong', { text: 'What NextHop could not predict' }), ...r.unknowns.map(u => p(u))));
     resultHost.replaceChildren(panel(...kids));
+    drawHeaders();
+    drawCompare();
+  }
+
+  // ---------------------------------------------------------------- Compare with message trace
+  // A real message's Message-ID and recipient find its message trace record (Get-MessageTraceV2) and events
+  // (Get-MessageTraceDetailV2), read live and read-only with your own sign-in. The prediction and what really happened
+  // are set side by side, and every difference is named.
+  async function traceJson(params) {
+    const res = await fetch(`/api/trace?${new URLSearchParams(params)}`, { headers: { accept: 'application/json' } });
+    return res.json();
+  }
+  function compareView(c) {
+    const yes = ok => el('span', { class: `report-tag ${ok ? 'ok' : 'high'}`, text: ok ? 'Same' : 'Different' });
+    const outcomeTag = c.outcomeMatch === null ? el('span', { class: 'report-tag info', text: 'Not compared' }) : yes(c.outcomeMatch);
+    // One grid: NextHop on the left, message trace on the right, the same stage of mail flow on the same row.
+    const cell = (st, who) => st
+      ? el('div', { class: `nh-cmp-step walk-step ${st.tone || 'info'}`, role: 'cell' },
+        el('span', { class: 'walk-n', text: String(st.n) }),
+        el('div', { class: 'nh-cmp-body' }, el('span', { class: 'walk-comp', text: st.component }), el('span', { class: 'walk-text', text: st.text })))
+      : el('div', { class: 'nh-cmp-step nh-cmp-none', role: 'cell', 'aria-label': `No matching step in ${who}`, title: `No matching step in ${who}`, text: '—' });
+    const aligned = alignSteps(c.predictedSteps, c.actualSteps);
+    const sideBySide = el('section', { class: 'walk-box stack' }, el('h3', { text: 'Step by step, side by side' }),
+      p("Steps from the same stage of mail flow (arrival, malware, mail flow rules, DLP, spam, delivery) sit on the same row. A dash means the other side has no step there.", "muted"),
+      aligned.length
+        ? el('div', { class: 'nh-compare', role: 'table', 'aria-label': 'NextHop steps beside message trace steps' },
+          el('div', { class: 'nh-cmp-head', role: 'row' }, el('div', { role: 'columnheader', text: 'NextHop: what should happen' }), el('div', { role: 'columnheader', text: 'Message trace: what did happen' })),
+          ...aligned.map(r => el('div', { class: 'nh-cmp-row', role: 'row' }, cell(r.left, 'NextHop'), cell(r.right, 'message trace'))))
+        : note('No steps.'));
+    const kids = [
+      el('div', { class: c.differences.length ? 'callout warn' : 'callout ok', role: 'status' },
+        el('strong', { text: c.differences.length ? `${c.differences.length} difference${c.differences.length === 1 ? '' : 's'} between NextHop and message trace` : 'NextHop and message trace agree' }),
+        ...(c.differences.length ? c.differences.map(d => p(d)) : [p('The outcome and every mail flow rule and DLP policy are the same on both sides.')])),
+      p(`Message trace record: ${c.record.sender} to ${c.record.recipient}, received ${formatUtc(c.record.received)} UTC, status ${c.record.status || 'none'}. Message ID ${c.record.messageId}.`, 'muted'),
+      table(['What', 'NextHop predicts', 'Message trace shows', 'Match'], [
+        ['Outcome', `${c.predicted.words}${c.predicted.detail ? ` (${c.predicted.detail})` : ''}`, `${c.actual.words}${c.actual.detail ? ` (${c.actual.detail})` : ''}`, { show: outcomeTag, text: c.outcomeMatch === null ? 'Not compared' : c.outcomeMatch ? 'Same' : 'Different' }],
+        ...c.rules.map(r => [`${r.kind}: ${r.name}`, r.predicted, r.actual, { show: yes(r.match), text: r.match ? 'Same' : 'Different' }]),
+      ], { countLabel: ['row', 'rows'] }),
+      sideBySide,
+      ...c.notes.map(n => note(n)),
+    ];
+    return el('div', { class: 'stack' }, ...kids);
+  }
+  function drawCompare() {
+    const r = nh.result;
+    if (!r) { compareHost.replaceChildren(); return; }
+    const mid = el('input', { id: 'nh-cmp-mid', type: 'text', autocomplete: 'off', spellcheck: 'false', value: nh.messageId || '', placeholder: '<abc123@contoso.com>' });
+    const rcpt = el('input', { id: 'nh-cmp-rcpt', type: 'text', autocomplete: 'off', spellcheck: 'false', value: compareRecipient(r), placeholder: 'someone@contoso.com' });
+    const days = el('select', { id: 'nh-cmp-days' }, ...[['10', 'Last 10 days'], ['30', 'Last 30 days'], ['90', 'Last 90 days (the most message trace keeps)']].map(([v, t]) => el('option', { value: v, text: t })));
+    const go = el('button', { class: 'btn primary', type: 'button', text: 'Compare with message trace' });
+    const out = el('div', { class: 'stack', role: 'status', 'aria-live': 'polite' });
+    if (nh.compare) out.replaceChildren(compareView(nh.compare));
+    const fail = (label, message) => out.replaceChildren(el('div', { class: 'not-authorized', role: 'alert' }, el('strong', { text: label }), p(message)));
+    go.addEventListener('click', () => busy(go, 'Searching message trace…', async () => {
+      const q = compareQuery({ messageId: mid.value, recipient: rcpt.value, days: days.value });
+      if (q.messageId === '<>') { fail('Message-ID needed', 'Paste the Message-ID of the real message, or fill the test message from its headers or .eml file above.'); return; }
+      if (!session.signedIn) { fail('Sign in first', 'Message trace reads your tenant with your own sign-in. Select Sign in in the left pane, then compare again.'); return; }
+      let data;
+      try { data = await traceJson(q); } catch (error) { fail('Message trace did not answer', error.message); return; }
+      const found = traceOutcome(data);
+      if (found.kind === 'denied') { fail('Not authorized', found.value?.message || 'Your account cannot run message trace.'); return; }
+      if (found.kind === 'error') { fail(data.signedOut ? 'Signed out' : 'Message trace did not answer', found.message || data.message || ''); return; }
+      if (found.kind === 'empty') { fail('Not found in message trace', `No record for ${q.messageId}${q.recipient ? ` to ${q.recipient}` : ''} in the last ${q.days} days. Message trace keeps 90 days and can lag 5 to 10 minutes. Try a longer range, or check the recipient.`); return; }
+      const row = pickTraceRow(found.rows, q.recipient);
+      let detail;
+      try { detail = await traceJson({ recipient: row.RecipientAddress || '', messageTraceId: row.MessageTraceId || '', days: q.days }); } catch (error) { fail('Message trace detail did not answer', error.message); return; }
+      const ev = (detail.commands || []).find(cmd => cmd && cmd.name === 'detail');
+      if (!ev || ev.ok === false) { fail('Message trace detail did not answer', ev?.error || detail.message || 'Get-MessageTraceDetailV2 did not run.'); return; }
+      nh.compare = compareRun(r, row, ev.value || []);
+      out.replaceChildren(compareView(nh.compare));
+    }).then(() => flash(go, 'Compared')));
+    compareHost.replaceChildren(panel(h2('Compare with message trace'),
+      p('Find this real message in message trace and set what NextHop predicts beside what Exchange Online actually did. Read-only: Get-MessageTraceV2 finds the record and Get-MessageTraceDetailV2 reads its events, with your own sign-in. Nothing is sent or changed.', 'muted'),
+      el('div', { class: 'form-rows' },
+        el('div', { class: 'form-row' }, el('label', { class: 'form-label', for: 'nh-cmp-mid' }, el('span', {}, el('span', { text: 'Message-ID' }), ' ', el('span', { class: 'form-need', text: '(required)' })), el('span', { class: 'form-hint', text: 'Filled in when you fill the test message from a real message' })), el('div', { class: 'form-control' }, mid)),
+        el('div', { class: 'form-row' }, el('label', { class: 'form-label', for: 'nh-cmp-rcpt' }, el('span', {}, el('span', { text: 'Recipient' }), ' ', el('span', { class: 'form-need', text: '(required)' })), el('span', { class: 'form-hint', text: 'A message to several people has one record per recipient' })), el('div', { class: 'form-control' }, rcpt)),
+        el('div', { class: 'form-row' }, el('label', { class: 'form-label', for: 'nh-cmp-days' }, el('span', {}, el('span', { text: 'Search back' }), ' ', el('span', { class: 'form-need', text: '(required)' }))), el('div', { class: 'form-control' }, days))),
+      el('div', { class: 'row' }, go), out));
+  }
+
+  // Handed over from Trace a message: fill the test message from the record, predict, then compare with the events
+  // already read (no second trace query).
+  async function runPendingTrace() {
+    const pending = nh.pendingTrace;
+    if (!pending || !nh.cfg || !formRef) return;
+    nh.pendingTrace = null;
+    const { input, notes } = inputFromTrace(pending.row, pending.events, orgOf(nh.cfg).mailbox.primary);
+    nh.input = { ...blankInput(), ...input };
+    nh.messageId = pending.row.MessageId || '';
+    nh.headers = null;
+    formRef.fill(nh.input);
+    await formRef.run();
+    nh.compare = compareRun(nh.result, pending.row, pending.events);
+    nh.compare.notes.unshift(...notes);
+    drawCompare();
+    unfold(compareHost.querySelector('.panel'));
+    compareHost.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   let formRef = null;
@@ -656,10 +823,13 @@ export function renderNextHop(ctx) {
     if (nh.cfg) {
       const msg = messagePanel();
       formRef = msg.form;
-      kids.push(msg.node, examplesPanel(msg.form), pathHost, resultHost, topologyPanel());
+      kids.push(msg.node, examplesPanel(msg.form), pathHost, resultHost, headersHost, compareHost, topologyPanel());
+    } else if (nh.pendingTrace) {
+      kids.push(el('div', { class: 'callout warn', role: 'status' }, el('strong', { text: 'Load a configuration to compare' }), p('Compare with NextHop needs a configuration to predict from. Read the live tenant, or open an export, in the Configuration pane. The comparison runs as soon as one is loaded.')));
     }
     root.replaceChildren(...kids);
     drawResult();
+    if (nh.pendingTrace && nh.cfg) runPendingTrace();
   }
 
   draw();

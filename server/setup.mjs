@@ -63,7 +63,13 @@ async function readApp(token, clientId) {
 }
 
 async function servicePrincipal(token, appId, select) {
-  const res = await graphGet(token, `/servicePrincipals?$filter=appId eq '${appId}'&$select=${select}`, 'directory');
+  const path = `/servicePrincipals?$filter=appId eq '${appId}'&$select=${select}`;
+  let res = await graphGet(token, path, 'directory');
+  // One retry: right after a page has run many reads, Graph can throttle (429) or time out this one.
+  if (!res.ok && res.status !== 401 && res.status !== 403) {
+    await new Promise(r => setTimeout(r, 1500));
+    res = await graphGet(token, path, 'directory');
+  }
   if (!res.ok) return { ok: false, res };
   return { ok: true, value: res.json?.value?.[0] || null };
 }
@@ -77,6 +83,11 @@ async function readGrants(token, clientId) {
   const catalog = {
     graph: (graph.value?.oauth2PermissionScopes || []).map(s => ({ id: s.id, value: s.value })),
     exo: (exo.value?.oauth2PermissionScopes || []).map(s => ({ id: s.id, value: s.value })),
+    // Without the permission names Ex360 cannot tell which permissions the app lists: say so, never "missing".
+    failed: {
+      graph: graph.ok && graph.value ? '' : graph.ok ? 'Microsoft Graph has no service principal in this tenant.' : failure(graph.res, 'Reading the Microsoft Graph permission list failed').message,
+      exo: exo.ok && exo.value ? '' : exo.ok ? 'Office 365 Exchange Online has no service principal in this tenant.' : failure(exo.res, 'Reading the Exchange Online permission list failed').message,
+    },
   };
   if (!mine.ok) return { grants: failure(mine.res, 'Reading the enterprise application failed'), catalog };
   if (!mine.value) return { grants: { ok: false, message: 'The app has no enterprise application (service principal) in this tenant yet. It is created the first time anyone signs in, or when an admin grants consent.' }, catalog };

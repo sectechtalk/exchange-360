@@ -49,7 +49,8 @@ After consent, go back to Setup steps and click **Run every check**. Ex360 gets 
 | Piece | Needed only for | How |
 | --- | --- | --- |
 | Purview Graph permissions | Sensitivity labels, Retention labels, eDiscovery, Defender XDR | Add the six delegated Graph permissions listed in [auth.md](auth.md#new-delegated-permissions), grant admin consent, then **Sign in for Purview reads**. |
-| Security & Compliance PowerShell | DLP, Retention, Audit search, Compliance admin | **Sign in for compliance PowerShell**, plus a Purview role that can run the read cmdlets. |
+| Device, risk and Defender hunting reads | Lockouts and quarantine, Mail clients and devices, Messaging apps | A Global Administrator clicks **Sign in for device reads** on Setup steps (or **Sign in** next to **Device reads not connected** in the top bar) once. On the Microsoft **Permissions requested** screen, tick **Consent on behalf of your organization**, then **Accept**. If that box is not shown, use **Grant for the organization (admin)** on the same row. After that everyone's normal **Sign in** carries them. The five read-only permissions are listed in [auth.md](auth.md#device-risk-and-defender-hunting-reads-added-28-november-2026). |
+| Security & Compliance PowerShell | DLP, Retention, Audit search, Purview and Defender Groups | **Sign in for compliance PowerShell**, plus a Purview role that can run the read cmdlets. |
 | Outlook collector | Outlook on this PC | Run `Collect-Ex360Outlook.ps1` from that page in Windows PowerShell on the PC. |
 
 ## What success looks like

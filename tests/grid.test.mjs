@@ -39,7 +39,7 @@ test('cellText reads strings, numbers, nulls and { text } cells', () => {
   assert.ok(compareValues('item 2', 'item 10') < 0);
 });
 
-test('the Mail flow rules list uses the Exchange admin center columns in its order', () => {
+test('the Mail Flow Rules list uses the Exchange admin center columns in its order', () => {
   assert.deepEqual(RULE_COLUMNS, ['Status', 'Rule', 'Priority', 'Stop processing rules', 'Size (Bytes)', 'Last execution', 'Configuration supported', 'Unsupported reason']);
 });
 

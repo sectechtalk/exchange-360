@@ -72,7 +72,8 @@ test('every rail page has its own icon from the shared set', () => {
 test('section headers are uppercase buttons one step larger than the links', () => {
   const labels = [...nav.matchAll(/<button type="button" class="nav-label" aria-expanded="true" data-section="[a-z-]+"><span>[A-Z -]+<\/span><span class="nav-chevron" aria-hidden="true"><\/span><\/button>/g)];
   assert.ok(labels.length >= 4);
-  assert.match(base, /\.nav-label\{[^}]*font-size:var\(--text-base\)[^}]*text-transform:uppercase/);
+  assert.match(base, /\.nav-label\{[^}]*font-size:var\(--text-rail-label\)[^}]*text-transform:uppercase/);
+  assert.match(base, /--text-rail-label:\.9375rem;/);
   assert.match(base, /\.nav-item\{[^}]*font-size:var\(--text-sm\)/);
   assert.match(base, /\.nav-label\[aria-expanded="false"\] \.nav-chevron\{transform:rotate\(-45deg\)\}/);
   assert.doesNotMatch(css, /\.nav-label[^{]*\{[^}]*font-size:var\(--text-(xs|sm)\)/);
@@ -100,21 +101,42 @@ test('theme: a stored choice wins, otherwise the OS, under ex360-theme', () => {
   assert.equal(initialTheme(store, os(true)), 'light');
 });
 
-test('Segoe UI like the Microsoft portals, no web font download, Fluent type ramp', () => {
-  assert.match(base, /--font-sans:"Segoe UI"/);
-  assert.doesNotMatch(base, /@font-face|Inter/);
+test('Inter from the app itself, the 360 type scale, and the shared 360-base.css unchanged', () => {
+  assert.match(base, /@font-face\{font-family:Inter;[^}]*src:url\(\/fonts\/InterVariable\.woff2\)/);
+  assert.match(base, /--font-sans:Inter,/);
+  assert.ok(existsSync(new URL('../public/fonts/InterVariable.woff2', import.meta.url)));
+  assert.doesNotMatch(base + css, /Segoe UI/);
   assert.doesNotMatch(html, /fonts\.googleapis/);
-  const steps = { xs: '.75rem', sm: '.8125rem', base: '.875rem', md: '1rem', lg: '1.25rem', xl: '1.5rem', '2xl': '1.75rem' };
-  for (const [name, size] of Object.entries(steps)) assert.match(base, new RegExp(`--text-${name}:${size.replace('.', '\\.')}`));
+  const steps = { xs: '.75rem', sm: '.8125rem', base: '.875rem', md: '1rem', lg: '1.25rem', xl: '1.5rem', '2xl': '1.875rem' };
+  for (const [name, size] of Object.entries(steps)) assert.match(base, new RegExp(`--text-${name}:${size.replace('.', '\\.')};`));
 });
 
-test('tables look like Fluent DetailsList: 42px header, striped rows, row hover and selection', () => {
+test('layout: the 240px rail holds the brand and switcher, with no top bar', () => {
+  assert.match(css, /body\{[^}]*grid-template-columns:240px 1fr/);
+  assert.doesNotMatch(css, /grid-template-rows:48px/);
+  assert.doesNotMatch(html, /suite-bar/);
+  const aside = html.slice(html.indexOf('<aside class="sidebar">'), html.indexOf('</aside>'));
+  assert.ok(aside.includes('class="brand"') && aside.includes('id="app-switcher"'));
+});
+
+test('green accent (hue 145) in light and dark', () => {
+  assert.match(css, /--accent:#126b34;/);
+  assert.match(css, /--accent:#6fd08f;/);
+  assert.doesNotMatch(css, /#0078d4|#0f6cbd/i);
+});
+
+test('every rail icon is unique, group headers included', () => {
+  const icons = [...nav.matchAll(/data-nav-icon="([^"]+)"/g)].map(m => m[1]);
+  assert.deepEqual(icons.filter((name, i) => icons.indexOf(name) !== i), []);
+  for (const name of icons) assert.ok(ICONS_360[name], name);
+});
+
+test('tables: 42px header, striped rows, row hover and selection', () => {
   assert.match(css, /thead th\{[^}]*height:42px/);
   assert.match(css, /tbody tr:nth-child\(odd\)\{background:var\(--row-a\)\}/);
   assert.match(css, /tbody tr:nth-child\(even\)\{background:var\(--row-b\)\}/);
   assert.match(css, /tbody tr:hover\{background:var\(--row-stripe-hover\)\}/);
   assert.match(css, /tr\.is-selected/);
-  assert.match(html, /<header class="suite-bar">/);
 });
 
 test('styles.css uses the type tokens and only weights 400, 500 and 600', () => {
@@ -174,7 +196,9 @@ test('no button style is transparent or borderless', () => {
 });
 
 test('striped row shades differ from each other, the panel and the page in light and dark', () => {
-  const blocks = [base.slice(base.indexOf(':root{'), base.indexOf('@media (prefers-color-scheme:dark)')), base.slice(base.indexOf(':root[data-theme="dark"]'))];
+  // The Exchange 360 palette in styles.css sets every shade (360-base.css stays the shared file).
+  const line = start => css.slice(css.indexOf(start), css.indexOf('}', css.indexOf(start)));
+  const blocks = [line(':root{--row-odd:'), line(':root[data-theme="dark"]{--row-odd:')];
   for (const block of blocks) {
     const v = name => (block.match(new RegExp(`--${name}:(#[0-9a-f]{6})`)) || [])[1];
     const shades = ['row-a', 'row-b', 'surface', 'bg', 'row-stripe-hover', 'row-stripe-selected'].map(v);

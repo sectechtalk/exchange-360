@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { predict, checkExport, orgOf, pickPolicy, containsWord, ipInRange, bytesOf, sitRefs, matchSits, lookalike, urlMatches, nextHopText, topologyRows, TOPOLOGY_AREAS, TOPOLOGY_PATHS, topologyStages } from '../lib/nexthop.js';
+import { predict, checkExport, orgOf, pickPolicy, containsWord, ipInRange, bytesOf, sitRefs, matchSits, lookalike, urlMatches, nextHopText, topologyRows, TOPOLOGY_KINDS, TOPOLOGY_AREAS, TOPOLOGY_PATHS, topologyStages } from '../lib/nexthop.js';
 import { sampleExport, SECTION_META, SAMPLE_MAILBOX } from '../lib/nexthop-sample.js';
 import { SCENARIOS } from '../lib/nexthop-scenarios.js';
 import { nextHopHtml, nextHopMhtml, nextHopFileName, quotedPrintable } from '../lib/nexthop-report.js';
@@ -228,7 +228,7 @@ test('NextHop is a TROUBLESHOOT page that works signed out, with portals and bus
   const src = read('public/nexthop-page.js');
   for (const label of ["'Opening…'", "'Reading the file…'", "'Predicting…'", "'Building…'", "'Starting…'", "flash(save, 'Downloaded')", "flash(copy, 'Copied')", "flash(again, 'Form above')", "flash(fresh, 'Blank form above')"]) assert.ok(src.includes(label), label);
   // Every button built on the page: busy(), flash() or an immediate redraw.
-  assert.equal((src.match(/el\('button'/g) || []).length, 17, 'a new NextHop button needs busy(), flash() or a redraw; then update this count');
+  assert.equal((src.match(/el\('button'/g) || []).length, 20, 'a new NextHop button needs busy(), flash() or a redraw; then update this count');
   // No demo mode: the sample opens only when chosen.
   assert.doesNotMatch(src, /state\.(demo|session)/);
   assert.match(src, /Sample topology: fictional Contoso, not your tenant/);
@@ -254,6 +254,39 @@ test('topology rows cover every area', () => {
   }
   assert.deepEqual([...new Set([...TOPOLOGY_PATHS.inbound, ...TOPOLOGY_PATHS.outbound].flatMap(st => st.keys))].sort(), all);
   assert.equal(TOPOLOGY_PATHS.outbound[0].id, 'mailbox');
+});
+
+test('topology at a glance draws every section the export reads, plus the 2026-11-29 additions', () => {
+  // Every export section has a box: nothing the export reads is left off the page.
+  const areas = new Set(TOPOLOGY_AREAS.map(([k]) => k));
+  for (const k of Object.keys(SECTION_META)) assert.ok(areas.has(k), `${k} has a box`);
+  // Gap 2: processes added on 2026-11-29, each on the path where it acts.
+  const at = (dir, id) => TOPOLOGY_PATHS[dir].find(st => st.id === id).keys;
+  for (const k of ['dnssecStatus', 'smtpDaneInbound']) assert.ok(at('inbound', 'arrive').includes(k), k);
+  assert.ok(at('outbound', 'spam').includes('restrictedSenders'));
+  assert.ok(at('inbound', 'spam').includes('priorityAccounts'));
+  for (const k of ['sweepRules', 'focusedInbox', 'calendarProcessing']) assert.ok(at('inbound', 'mailbox').includes(k), k);
+  // Permission entries are named by the delegate, not by the mailbox they sit on.
+  const rows = topologyRows(cfg());
+  assert.deepEqual(rows.find(r => r.key === 'mailboxPermissions').names, ['alex.wilber@contoso.com']);
+  assert.equal(rows.find(r => r.key === 'sweepRules').predicted, false);
+  // DNSSEC and inbound DANE have no portal page (checked live 2026-11-29): the box says so and names the PowerShell.
+  for (const kind of ['dnssec', 'dane']) {
+    const { links, note, command } = portalLinks(kind, {});
+    assert.equal(links.length, 0, kind);
+    assert.match(note, /^No portal shows this\. Change it in Exchange Online PowerShell with Enable-/, kind);
+    assert.ok(command.lines[0].startsWith('Get-AcceptedDomain | ForEach-Object { Get-'), kind);
+  }
+  assert.equal(TOPOLOGY_KINDS.smtpDaneInbound, 'dane');
+  assert.equal(TOPOLOGY_KINDS.arcConfig, 'arc');
+  const arc = portalLinks('arc', {});
+  assert.match(arc.links[0].url, /security\.microsoft\.com\/authentication\?viewid=ARC/);
+  assert.ok(arc.links[0].home);
+  for (const kind of ['sit', 'restrictedEntity', 'priorityAccount']) {
+    const { links, command } = portalLinks(kind, { name: 'x' });
+    assert.ok(links.length && links[0].home, kind);
+    assert.ok(command && command.lines.length, kind);
+  }
 });
 
 test('NextHop panes fold under their heading, and settings sit under their step', () => {
@@ -365,4 +398,27 @@ test('live read: runs the export with the session tokens, in the background, wit
   assert.match(page, /if \(!live\.startedHere \|\| !\(took >= QUICK_MS\)\) return;/);
   assert.match(page, /Notification\.requestPermission\(\)/);
   assert.match(read('server/index.mjs'), /url\.pathname === '\/api\/nexthop\/live'/);
+});
+
+// Live 2026-11-29: Teams, devices and Copilot DLP policies were lit on an email prediction. Only policies with an
+// Exchange email location that covers the sender are checked, and only those are named on the step.
+test('DLP checks only policies with an Exchange email location that covers this sender', () => {
+  const c = cfg();
+  c.sections.dlpPolicies.items.push(
+    { Name: 'Default policy for Teams', Mode: 'Enable', Enabled: true, Workload: 'Exchange, Teams', ExchangeLocation: [], TeamsLocation: ['All'] },
+    { Name: 'Default policy for devices', Mode: 'Enable', Enabled: true, Workload: 4, EndpointDlpLocation: ['All'] },
+    { Name: 'Scoped to one person', Mode: 'Enable', Enabled: true, Workload: ['Exchange'], ExchangeLocation: ['someone.else@contoso.com'] });
+  const r = predict(c, { direction: 'inbound', externalAddress: 'billing@fabrikam.example', subject: 'Hello', body: 'Nothing sensitive here.' });
+  const step = r.steps.find(s => s.component === 'Data loss prevention');
+  assert.ok(step, 'a DLP step');
+  assert.doesNotMatch(step.text, /Teams|devices|Scoped to one person/);
+  const lit = (step.objects || []).map(o => o.name);
+  assert.ok(!lit.some(n => /Teams|devices|Scoped/.test(n)), lit.join(', '));
+  assert.ok(lit.includes('U.S. Financial Data'));
+  // No policy with an email location: DLP says it does not check email, and names nothing.
+  const none = cfg();
+  none.sections.dlpPolicies.items = [{ Name: 'Default policy for Teams', Mode: 'Enable', Enabled: true, ExchangeLocation: [] }];
+  const n = predict(none, { direction: 'inbound', externalAddress: 'billing@fabrikam.example', subject: 'Hello', body: 'Hi' }).steps.find(s => s.component === 'Data loss prevention');
+  assert.match(n.text, /No DLP policy has an Exchange email location/);
+  assert.ok(!(n.objects || []).length);
 });

@@ -162,7 +162,7 @@ test('the setup endpoint answers without a sign-in and makes no changes', async 
     child.stdout.on('data', chunk => { if (String(chunk).includes('listening')) { clearTimeout(timer); resolve(); } });
   });
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/api/setup`, { headers: { cookie: 'ex360sid=gone' } });
+    const res = await fetch(`http://127.0.0.1:${port}/api/setup`, { headers: { cookie: '__Host-ex360sid=gone' } });
     const data = await res.json();
     assert.equal(res.status, 200);
     assert.ok(data.rows.length >= 12);
@@ -175,4 +175,17 @@ test('the setup endpoint answers without a sign-in and makes no changes', async 
     const forced = await fetch(`http://127.0.0.1:${port}/auth/login?resource=exchange&return=setup&consent=1`, { redirect: 'manual' });
     assert.match(forced.headers.get('location'), /prompt=consent/);
   } finally { child.kill(); }
+});
+
+test('a failed read of the permission names is "could not check", never "missing on the app"', () => {
+  const result = evaluateSetup(allGood({
+    catalog: { graph: [], exo: [], failed: { graph: 'Reading the Microsoft Graph permission list failed: HTTP 429', exo: 'Reading the Exchange Online permission list failed: HTTP 429' } },
+    grants: { ...goodGrants, resourceSp: { graph: '', exo: '' } },
+  }));
+  for (const id of ['perm-graph', 'perm-exo', 'consent-graph', 'consent-exo']) {
+    const r = byId(result, id);
+    assert.equal(r.status, 'warn', id);
+    assert.doesNotMatch(r.summary, /Missing on the app|Not consented/, id);
+    assert.match(r.summary, /could not/, id);
+  }
 });

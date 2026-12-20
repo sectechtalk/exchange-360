@@ -1,0 +1,2 @@
+# Stand-in DKIM key in an early commit of PR #89 (tests/sender-check.test.mjs). Not a credential; the file now builds it from zero bytes.
+9ed182f9fbf51e8649a8139d14595790729d5d57:tests/sender-check.test.mjs:generic-api-key:13

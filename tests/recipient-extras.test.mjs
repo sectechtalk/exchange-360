@@ -67,7 +67,7 @@ test('Forwarding, Inbox rules, Member of, Delegation and Protocols check your Ex
   const mode = ps.slice(ps.indexOf("$Mode -eq 'rights'"), ps.indexOf("$Mode -eq 'quarantine'"));
   assert.match(mode, /Get-Command -Name \$name/);
   assert.doesNotMatch(mode, /&\s*\$name|Invoke-Expression|\.Invoke\(/);
-  assert.match(read('server/exo.mjs'), /'search', 'rights', 'recipientextra'\]/);
+  assert.match(read('server/exo.mjs'), /'search', 'rights', 'recipientextra'(, '[a-z]+')*\]/);
   assert.doesNotMatch(read('public/app.js'), /The portal checks your role\. Ex360 does not\./);
 });
 
@@ -100,7 +100,7 @@ test('Recipients is split into one searchable table per page under Mailboxes and
   const html = read('public/index.html');
   const rail = [...html.matchAll(/data-(?:view|group)="([^"]+)"/g)].map(m => m[1]);
   const at = rail.indexOf('mailboxes');
-  assert.deepEqual(rail.slice(at, at + 8), ['mailboxes', 'rcp-shared', 'rcp-resources', 'rcp-forwarding', 'mail-enabled-groups', 'rcp-groups', 'rcp-dynamic', 'rcp-m365']);
+  assert.deepEqual(rail.slice(at, at + 10), ['mailboxes', 'rcp-shared', 'rcp-resources', 'rcp-forwarding', 'mailbox-quotas', 'mailbox-quota-runs', 'mail-enabled-groups', 'rcp-groups', 'rcp-dynamic', 'rcp-m365']);
   const app = read('public/app.js');
   assert.match(app, /search: true, searchLabel: spec\.search/);
   assert.match(app, /recipients: 'rcp-shared'/);

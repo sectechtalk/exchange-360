@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import {
-  DEFAULT_GRAPH_SCOPES, EXO_SCOPE, IPPS_SCOPE, COMPLIANCE_GRAPH_SCOPES, pkcePair, authorizeUrl, tokenRequestBody, refreshRequestBody, tokenEndpoint,
+  DEFAULT_GRAPH_SCOPES, EXO_SCOPE, IPPS_SCOPE, COMPLIANCE_GRAPH_SCOPES, DEVICE_GRAPH_SCOPES, pkcePair, authorizeUrl, tokenRequestBody, refreshRequestBody, tokenEndpoint,
 } from '../lib/authflow.js';
 import { demoSnapshot, demoMailbox, demoRecipient, DEMO_ORG, DEMO_MAILBOXES, DEMO_RECIPIENTS } from '../lib/demo.js';
 import { recipientType } from '../lib/recipient-types.js';
@@ -16,13 +16,20 @@ import { buildMailboxView } from '../lib/mailbox.js';
 import { notAuthorized } from '../lib/permissions.js';
 import { lookupSignInError } from '../lib/content.js';
 import { loadCompliance } from './compliance.mjs';
+import { loadOps } from './ops.mjs';
+import { loadClassify, runSearch, parseRules, loadTypes } from './dlp-backtest.mjs';
+import { loadLockouts, loadMailClients, loadEmailApps, exoPart, exoParts } from './lockouts.mjs';
+import { demoLockouts, demoMailClients, demoEmailApps } from '../lib/demo-lockouts.js';
 import { delegatedReady } from '../lib/tokenclaims.js';
 import { callbackLocation, safeChain, safePage } from '../lib/hops.js';
-import { connectSilently } from '../lib/connect-all.js';
+import { connectSilently, hasPurviewScopes, hasDeviceScopes, hasRemoteRunScopes } from '../lib/connect-all.js';
+import { REMOTE_RUN_SCOPES, findPackage, searchDevices, validRun, runOnDevice, readResult } from './intune-run.mjs';
 import { aadstsOf, clip } from '../lib/logsafe.js';
 import { logLine, logTokenError } from './log.mjs';
-import { checkDomain } from './dns.mjs';
+import { checkDomain, lookup, secureLookup, fetchMtaStsPolicy } from './dns.mjs';
+import { readSenderDns } from '../lib/sender-dns.js';
 import { gatherSetupFacts } from './setup.mjs';
+import { checkRequest, allowedHostsFromEnv, createCspReports, SESSION_COOKIE, CSP_REPORT_PATH, TRUSTED_TYPES_REPORT_ONLY, HSTS } from './request-guard.mjs';
 import { evaluateSetup, setupRecord } from '../lib/setup.js';
 import { buildReport } from './report.mjs';
 import { reportPdf, reportFileName } from '../lib/report-pdf.js';
@@ -31,7 +38,21 @@ import { settingsFrom, demoOrgBundle } from '../lib/org-settings.js';
 import { shapeRecipients, demoRecipientsBundle } from '../lib/recipients.js';
 import { demoTrace, normalizeTraceArgs, traceCommand, hasTraceFilter, signedOutTrace } from '../lib/trace.js';
 import { demoQuarantine } from '../lib/quarantine.js';
-import { runExo } from './exo.mjs';
+import { demoQueue, normalizeQueueArgs, queueCommand } from '../lib/queue.js';
+import { demoRun, ruleTestCommands } from '../lib/rule-test.js';
+import { shapeHolds, demoHolds, holdsCommands, folderLimit } from '../lib/holds.js';
+import { shapeMap, demoMap, mapCommands } from '../lib/retention-map.js';
+import { diffRuns, demoRuns, RUN_KINDS, REREAD_RULES, AUDIT_OPERATIONS } from '../lib/holds-runs.js';
+import { listRuns, readRun, holdsJob, startHoldsRun, startHoldsScheduler, scheduleView, saveSchedule, runsHostDir, readHistory, historyHostPath } from './holds-runs.mjs';
+import { historyCsv, demoHistory, POLICY_OPERATIONS } from '../lib/holds-history.js';
+import { shapeQuotas, demoQuotaExo, demoHistory as demoQuotaHistory, summarizeRun as summarizeQuotaRun, trendByKey, QUOTA_COMMANDS, DEFAULT_SCHEDULE as QUOTA_DEFAULT_SCHEDULE, nextRunWords as quotaNextWords } from '../lib/quotas.js';
+import { listQuotaRuns, readQuotaRun, readQuotaHistory, quotaJob, startQuotaRun, startQuotaScheduler, saveQuotaSchedule, quotaScheduleView, quotaHostDir } from './quota-runs.mjs';
+import { demoThreat, threatCommands, isThreatArea } from '../lib/threat.js';
+import { demoConnectors, demoSmartHost, smartHostsOf, connectorCommands, validSmartHost, TRAFFIC_DAYS } from '../lib/connectors.js';
+import { checkSmartHost } from './smarthost.mjs';
+import { runExo, runGroupChange } from './exo.mjs';
+import { groupFlags, setMembershipRule, hasGroupWriteScope, GROUP_WRITE_SCOPES } from './group-change.mjs';
+import { WIZARD_OPS, NEEDS, needFor, checkChange, mergeMemberships, demoMemberships, demoGroupDetail, CONFIRM_WORD, DEFAULT_WRITE_PREFIX, E360_DEFAULT_URL } from '../lib/group-membership.js';
 import { startLive, liveStatus, forgetLive } from './nexthop-live.mjs';
 import { listSnapshots, readSnapshot, startSnapshot, snapshotStatus, forgetSnapshot, saveSnapshot, snapshotStoreSettings, snapshotStoreClient, snapshotStoreSaver } from './snapshots.mjs';
 import { diffSnapshots } from '../lib/snapshot-diff.js';
@@ -61,6 +82,17 @@ const REDIRECT = process.env.ENTRA_REDIRECT_URI || `http://localhost:${PORT}/aut
 const GRAPH_SCOPES = (process.env.GRAPH_SCOPES || DEFAULT_GRAPH_SCOPES.join(' ')).split(/[\s,]+/).filter(Boolean);
 const EXO = process.env.EXO_SCOPE || EXO_SCOPE;
 const PURVIEW_SCOPES = [...new Set([...GRAPH_SCOPES, ...COMPLIANCE_GRAPH_SCOPES])];
+// Device reads: never redeemed silently or refreshed by name (a tenant that has not consented would refuse the whole
+// request). Asked for only when someone clicks Sign in for device reads; after consent every Graph token carries them.
+const DEVICE_SCOPES = [...new Set([...GRAPH_SCOPES, ...DEVICE_GRAPH_SCOPES])];
+// Outlook on this PC > Run it remotely: the device reads plus reading Intune remediations and running one on demand.
+// Asked for only when someone clicks Sign in for remote run (server/intune-run.mjs).
+const REMOTE_RUN_SIGNIN_SCOPES = [...new Set([...DEVICE_SCOPES, ...REMOTE_RUN_SCOPES])];
+// Group and DL Memberships > Wizard: the one Graph write (a dynamic Microsoft 365 group's membership rule).
+const GROUP_WRITE_SIGNIN_SCOPES = [...new Set([...GRAPH_SCOPES, ...GROUP_WRITE_SCOPES])];
+// The wizard changes only objects whose names start with this. Set EX360_GROUP_WRITE_PREFIX= (empty) to allow any.
+const GROUP_WRITE_PREFIX = process.env.EX360_GROUP_WRITE_PREFIX ?? DEFAULT_WRITE_PREFIX;
+const E360_URL = (process.env.EX360_E360_URL || E360_DEFAULT_URL).replace(/\/$/, '');
 // Renew a token this long before it expires, so a page never starts a call with a dying token.
 const RENEW_BEFORE_MS = 5 * 60 * 1000;
 // How often to ask Entra again for an Exchange token that failed (for example before consent).
@@ -75,13 +107,15 @@ const EXPORTS_DIR = process.env.EX360_EXPORTS_DIR || '/exports';
 try { writeFileSync(MCP_TOKEN_FILE, MCP_TOKEN, { mode: 0o600 }); chmodSync(MCP_TOKEN_FILE, 0o600); } catch (error) { console.error(`MCP key file not written (${error.message}); AI tools are off.`); }
 
 const sessions = new Map();
+const ALLOWED_HOSTS = allowedHostsFromEnv();
+const cspReports = createCspReports({ log: line => logLine('csp.report', { line: clip(line) }) });
 const pending = new Map();
 const outlookReports = [];
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8', '.ps1': 'text/plain; charset=utf-8', '.json': 'application/json' };
 
 function send(res, status, body, headers = {}) {
   const payload = Buffer.isBuffer(body) ? body : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
-  res.writeHead(status, { 'content-type': typeof body === 'string' || Buffer.isBuffer(body) ? (headers['content-type'] || 'text/plain; charset=utf-8') : 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'content-security-policy': "default-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'", ...headers, 'content-length': payload.length });
+  res.writeHead(status, { 'content-type': typeof body === 'string' || Buffer.isBuffer(body) ? (headers['content-type'] || 'text/plain; charset=utf-8') : 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'strict-transport-security': HSTS, 'content-security-policy-report-only': TRUSTED_TYPES_REPORT_ONLY, 'content-security-policy': "default-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'", ...headers, 'content-length': payload.length });
   res.end(payload);
 }
 function json(res, status, body) { send(res, status, body); }
@@ -94,7 +128,7 @@ function cookies(req) {
   return out;
 }
 function sessionOf(req) {
-  const session = sessions.get(cookies(req).ex360sid) || null;
+  const session = sessions.get(cookies(req)[SESSION_COOKIE]) || null;
   if (session) session.seenAt = Date.now();
   return session;
 }
@@ -113,7 +147,7 @@ function mcpDeps() {
       const target = new URL(pathname, `http://127.0.0.1:${PORT}`);
       for (const [k, v] of Object.entries(params)) if (v !== '' && v != null) target.searchParams.set(k, v);
       const seen = session?.seenAt;
-      const res = await fetch(target, { headers: session ? { cookie: `ex360sid=${encodeURIComponent(session.sid)}` } : {} });
+      const res = await fetch(target, { headers: session ? { cookie: `${SESSION_COOKIE}=${encodeURIComponent(session.sid)}` } : {} });
       // A tool call is not the person using the browser; keep "most recent" meaning the browser.
       if (session) session.seenAt = seen;
       const text = await res.text();
@@ -150,7 +184,7 @@ function mcpAllowed(req) {
   const origin = req.headers.origin;
   return !origin || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
 }
-function staleCookie(req) { const sid = cookies(req).ex360sid; return Boolean(sid) && !sessions.has(sid); }
+function staleCookie(req) { const sid = cookies(req)[SESSION_COOKIE]; return Boolean(sid) && !sessions.has(sid); }
 
 function stamp(token) {
   if (token && !token.expires_at) token.expires_at = Date.now() + (Number(token.expires_in) || 3600) * 1000;
@@ -239,6 +273,11 @@ async function snapshotStoreToken(session) {
 function snapshotStoreFor(session) {
   return STORE.configured && session?.graph ? snapshotStoreClient({ settings: STORE, token: () => snapshotStoreToken(session) }) : null;
 }
+// New hire > Feature requests (server/feedback.mjs): any signed-in person files a feature request or bug report with
+// their own sign-in. The public build leaves that file out, so the page and its routes are off there.
+const feedback = await import('./feedback.mjs')
+  .then(m => m.createFeedback({ clientId: CLIENT, tokenPost, refreshRequestBody, stamp, renewBefore: RENEW_BEFORE_MS }))
+  .catch(error => { if (error?.code === 'ERR_MODULE_NOT_FOUND') return null; throw error; });
 
 function exoFailure(error) {
   return /consent|65001|70011/i.test(error.message) && !lookupSignInError(error.message)
@@ -309,9 +348,19 @@ async function fetchIssues(session) {
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   try {
+    // Host, Origin and X-Ex360-Request checks (server/request-guard.mjs) before anything else.
+    const blocked = checkRequest({ method: req.method, pathname: url.pathname, headers: req.headers }, ALLOWED_HOSTS);
+    if (blocked) return send(res, blocked.status, blocked.message);
+    if (url.pathname === CSP_REPORT_PATH) {
+      if (req.method !== 'POST') return send(res, 405, 'POST only.', { allow: 'POST' });
+      try { cspReports.add(JSON.parse((await readBody(req, 16_384)).toString('utf8') || '{}')); } catch { /* not JSON: ignore */ }
+      return send(res, 204, '');
+    }
     if (req.method === 'POST' && url.pathname === '/api/outlook-client') {
       const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
-      const report = { receivedAt: new Date().toISOString(), computer: String(body.computer || ''), outlook: body.outlook || {}, profiles: body.profiles || [], addins: body.addins || [], autodiscover: body.autodiscover || {}, connectivity: body.connectivity || [] };
+      // Collect-Ex360Outlook.ps1 version 1 or 2 (lib/outlook-findings.js reads both). Only the known sections are kept.
+      const keep = ['schema', 'version', 'collectedAt', 'computer', 'user', 'pc', 'outlook', 'profiles', 'defaultProfile', 'dataFiles', 'policies', 'addins', 'resiliency', 'identity', 'officeAccounts', 'autodiscover', 'network', 'connectivity', 'crashes', 'errors'];
+      const report = { receivedAt: new Date().toISOString(), ...Object.fromEntries(keep.filter(k => body[k] !== undefined).map(k => [k, body[k]])), computer: String(body.computer || '') };
       outlookReports.unshift(report);
       outlookReports.splice(20);
       return json(res, 200, { ok: true });
@@ -331,14 +380,35 @@ const server = createServer(async (req, res) => {
       return json(res, 200, out);
     }
     const snapshotPost = req.method === 'POST' && url.pathname === '/api/snapshots/start';
-    if (req.method !== 'GET' && req.method !== 'HEAD' && !snapshotPost) return send(res, 405, 'Ex360 v1 does not change the tenant. This method is not used.');
+    // DLP backtest Engine 2: the one request that creates tenant objects (compliance searches named ex360-backtest-*),
+    // which the same run removes. Only after the person ticks the confirmation on the page.
+    const backtestPost = req.method === 'POST' && url.pathname === '/api/dlp-backtest/search';
+    // Outlook on this PC > Run it remotely: the one device action. Asks Intune to run the read-only ex360-outlook
+    // remediation on one device now, only after the person ticks the confirmation (server/intune-run.mjs).
+    const intuneRunPost = req.method === 'POST' && url.pathname === '/api/intune/outlook/run';
+    // Organization > Compliance > Retention and hold policies: every policy object that keeps, holds or deletes data and
+    // what it touches. Read-only: Exchange and Security & Compliance PowerShell reads plus the group expiration policy.
+    // Holds and recovery > Saved runs: start a read-only run that is saved on the PC, and save the schedule (a file on
+    // the PC). Neither changes the tenant.
+    const holdsRunPost = req.method === 'POST' && url.pathname === '/api/holds/runs/start';
+    const holdsSchedulePost = req.method === 'POST' && url.pathname === '/api/holds/schedule';
+    // Mailboxes > Weekly storage runs: start a read-only run of every mailbox size and quota, saved on the PC, and save
+    // the weekly schedule (a file on the PC). Neither changes the tenant.
+    const quotaRunPost = req.method === 'POST' && url.pathname === '/api/quotas/runs/start';
+    const quotaSchedulePost = req.method === 'POST' && url.pathname === '/api/quotas/schedule';
+    // Single recipient > Group and DL Memberships > Wizard: the one request that changes the tenant (group membership
+    // and group settings), as the signed-in person, only after they confirm on the page (owner, 2026-12-02).
+    const groupChangePost = req.method === 'POST' && url.pathname === '/api/group-change';
+    // New hire > Feature requests: files a ticket with the person's own sign-in. It never touches the tenant.
+    const feedbackPost = feedback && req.method === 'POST' && url.pathname === '/api/feedback/tickets';
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !snapshotPost && !backtestPost && !intuneRunPost && !holdsRunPost && !holdsSchedulePost && !quotaRunPost && !quotaSchedulePost && !groupChangePost && !feedbackPost) return send(res, 405, 'Ex360 does not change the tenant except from Group and DL Memberships > Wizard. This method is not used.');
 
     if (url.pathname === '/healthz') return json(res, 200, { ok: true, name: 'exchange-360' });
 
     if (url.pathname === '/auth/login') {
       if (!TENANT || !CLIENT) return send(res, 500, 'Set ENTRA_TENANT_ID and ENTRA_CLIENT_ID in .env. See .env.example.');
       const asked = url.searchParams.get('resource');
-      const resource = asked === 'exchange' ? 'exchange' : asked === 'compliance' ? 'compliance' : asked === 'purview' ? 'purview' : 'graph';
+      const resource = asked === 'exchange' ? 'exchange' : asked === 'compliance' ? 'compliance' : asked === 'purview' ? 'purview' : asked === 'devices' ? 'devices' : asked === 'remoterun' ? 'remoterun' : asked === 'groupwrite' ? 'groupwrite' : 'graph';
       const returnTo = safePage(url.searchParams.get('return'));
       const next = safeChain(url.searchParams.get('next'));
       const { verifier, challenge } = pkcePair();
@@ -347,7 +417,10 @@ const server = createServer(async (req, res) => {
       logLine('auth.hop', { resource, return: returnTo, next: next.join(',') });
       const scopes = resource === 'exchange' ? ['openid', 'offline_access', EXO]
         : resource === 'compliance' ? ['openid', 'offline_access', IPPS_SCOPE]
-        : resource === 'purview' ? [...new Set([...GRAPH_SCOPES, ...COMPLIANCE_GRAPH_SCOPES])]
+        : resource === 'purview' ? PURVIEW_SCOPES
+        : resource === 'devices' ? DEVICE_SCOPES
+        : resource === 'remoterun' ? REMOTE_RUN_SIGNIN_SCOPES
+        : resource === 'groupwrite' ? GROUP_WRITE_SIGNIN_SCOPES
         : GRAPH_SCOPES;
       const session = sessionOf(req);
       const location = authorizeUrl({
@@ -376,7 +449,10 @@ const server = createServer(async (req, res) => {
       }
       const scopes = flow.resource === 'exchange' ? `openid offline_access ${EXO}`
         : flow.resource === 'compliance' ? `openid offline_access ${IPPS_SCOPE}`
-        : flow.resource === 'purview' ? [...new Set([...GRAPH_SCOPES, ...COMPLIANCE_GRAPH_SCOPES])].join(' ')
+        : flow.resource === 'purview' ? PURVIEW_SCOPES.join(' ')
+        : flow.resource === 'devices' ? DEVICE_SCOPES.join(' ')
+        : flow.resource === 'remoterun' ? REMOTE_RUN_SIGNIN_SCOPES.join(' ')
+        : flow.resource === 'groupwrite' ? GROUP_WRITE_SIGNIN_SCOPES.join(' ')
         : GRAPH_SCOPES.join(' ');
       let token;
       try {
@@ -390,16 +466,47 @@ const server = createServer(async (req, res) => {
         const sid = randomBytes(24).toString('base64url');
         session = { sid, graph: null, exo: null, compliance: null, purview: false, account: {} };
         sessions.set(sid, session);
-        res.setHeader('set-cookie', `ex360sid=${encodeURIComponent(sid)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=43200`);
+        // __Host-: the browser keeps it only with Secure, Path=/ and no Domain, so no other site or subdomain can set it.
+        // Browsers treat http://localhost as a secure context, so Secure works on the local Docker app too.
+        res.setHeader('set-cookie', `${SESSION_COOKIE}=${encodeURIComponent(sid)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=43200`);
       }
       stamp(token);
       const account = accountFromToken(token.access_token);
+      const own = session.account || {};
+      // A hop signed in as someone else (an admin granting consent for the organization, say) must never mix that
+      // person's token into this session. Keep this session's own tokens and renew its Graph token, which then carries
+      // any scope the admin just consented to for everyone.
+      const otherAccount = flow.resource !== 'graph' && session.graph && own.username && (
+        (account.oid && own.oid ? account.oid !== own.oid : String(account.username).toLowerCase() !== String(own.username).toLowerCase())
+        || (account.tenant && own.tenant && account.tenant !== own.tenant));
+      if (otherAccount) {
+        let renewed = false;
+        try {
+          if (session.graph?.refresh_token) {
+            await renew(session, 'graph', session.graph.refresh_token);
+            renewed = true;
+            if (session.refreshError?.kind === 'Graph') session.refreshError = null;
+          }
+          session.purview = Boolean(session.purview) || hasPurviewScopes(session.graph?.access_token);
+        } catch (error) {
+          session.refreshError = { kind: 'Graph', message: clip(error.message) };
+        }
+        session.signInNote = `That sign-in was ${account.username || 'another account'}, not ${own.username}, so Ex360 kept ${own.username}'s connections. ${renewed ? 'Anything that account consented to for the organization is now in your sign-in.' : 'Ex360 could not renew your sign-in to pick up that consent: sign out and sign in again.'}`;
+        logLine('auth.callback', { resource: flow.resource, ok: true, otherAccount: true });
+        return send(res, 302, '', { location: callbackLocation(flow) });
+      }
+      session.signInNote = null;
       if (flow.resource === 'graph' || !session.account?.username) session.account = account;
       if (flow.resource === 'exchange') { session.exo = token; session.exoError = null; }
       else if (flow.resource === 'compliance') session.compliance = token;
       else if (flow.resource === 'purview') {
         session.graph = token;
-        session.purview = true;
+        // Purview is connected only when the token really carries the Purview scopes.
+        session.purview = hasPurviewScopes(token.access_token);
+      } else if (flow.resource === 'devices' || flow.resource === 'remoterun' || flow.resource === 'groupwrite') {
+        // A Graph token with every consented scope: it keeps the Purview scopes if they were consented.
+        session.graph = token;
+        session.purview = Boolean(session.purview) || hasPurviewScopes(token.access_token);
       } else {
         session.graph = token;
         session.purview = false;
@@ -426,11 +533,11 @@ const server = createServer(async (req, res) => {
     }
 
     if (url.pathname === '/auth/logout') {
-      const sid = cookies(req).ex360sid;
+      const sid = cookies(req)[SESSION_COOKIE];
       sessions.delete(sid);
       forgetLive(sid);
       forgetSnapshot(sid);
-      res.setHeader('set-cookie', 'ex360sid=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0');
+      res.setHeader('set-cookie', `${SESSION_COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`);
       return send(res, 302, '', { location: '/#start' });
     }
 
@@ -471,13 +578,19 @@ const server = createServer(async (req, res) => {
           exchange: delegatedReady(session?.exo?.access_token, 'exchange'),
           purview: Boolean(session?.purview),
           compliance: delegatedReady(session?.compliance?.access_token, 'compliance'),
+          devices: hasDeviceScopes(session?.graph?.access_token),
+          remoteRun: hasRemoteRunScopes(session?.graph?.access_token),
         },
         exchangeError: session?.exoError || null,
         refreshError: session?.refreshError || null,
+        signInNote: session?.signInNote || null,
         staleCookie: staleCookie(req),
         configured: Boolean(TENANT && CLIENT),
         consent: 'Not signed in. Setup steps checks whether admin consent and everything else Ex360 needs is in place.',
         organization: ORG || null,
+        // Portal links carry this so Entra, Azure and Intune open in this tenant, not the last directory the browser used.
+        tenantHint: ORG || TENANT || null,
+        tenantId: session?.account?.tenant || TENANT || null,
       });
     }
     if (url.pathname === '/api/demo') return json(res, 200, { ...demoSnapshot(), outlook: DEMO_ORG.outlook, org: DEMO_ORG });
@@ -488,6 +601,15 @@ const server = createServer(async (req, res) => {
     if (url.pathname === '/api/dns') {
       const domain = url.searchParams.get('domain') || '';
       return json(res, 200, await checkDomain(domain));
+    }
+    // Troubleshoot > DNS check: public DNS on both ends of a message (lib/sender-dns.js). Read-only: DNS queries
+    // and one HTTPS GET of the receiving domain's MTA-STS policy file. Public data, so no sign-in is needed.
+    if (url.pathname === '/api/sender-dns') {
+      const q = name => String(url.searchParams.get(name) || '').trim().slice(0, 260);
+      const selectors = q('sel').split(',').filter(Boolean).slice(0, 8).map(x => { const [selector, domain] = x.split('@'); return { selector, domain }; });
+      return json(res, 200, await readSenderDns({ from: q('from'), mailFrom: q('mailfrom'), ip: q('ip'), to: q('to'), selectors }, {
+        lookup: (type, name) => lookup(type, name), secure: (type, name) => secureLookup(type, name), fetchText: u => fetchMtaStsPolicy(u),
+      }));
     }
     if (url.pathname === '/api/outlook-client') {
       if (wantsDemo(url, session)) return json(res, 200, { source: 'demo', report: DEMO_ORG.outlook });
@@ -507,6 +629,45 @@ const server = createServer(async (req, res) => {
       return json(res, 200, { ...liveStatus(session.sid, { withConfig: url.searchParams.get('config') === '1' }), signedIn: true, exchange: Boolean(session.exo?.access_token), compliance: Boolean(session.compliance?.access_token), upn: session.account?.username || '' });
     }
 
+    // Outlook on this PC > Run it remotely (Intune). Reads, plus the one confirmed device action (intuneRunPost).
+    if (url.pathname.startsWith('/api/intune/outlook/')) {
+      const demo = wantsDemo(url, session);
+      const token = session?.graph?.access_token;
+      const what = url.pathname.slice('/api/intune/outlook/'.length);
+      if (what === 'status') {
+        if (demo) return json(res, 200, { source: 'demo', signedIn: true, remoteRun: true, packages: [{ id: '00000000-0000-4000-8000-0000000e0360', displayName: 'ex360-outlook', runAsAccount: 'user' }] });
+        if (!token) return json(res, 200, { signedIn: false, remoteRun: false, packages: [] });
+        const remoteRun = hasRemoteRunScopes(token);
+        if (!remoteRun) return json(res, 200, { signedIn: true, remoteRun: false, missing: REMOTE_RUN_SCOPES, packages: [] });
+        const pkg = await findPackage(token);
+        return json(res, 200, { signedIn: true, remoteRun: true, packages: pkg.ok ? pkg.value : [], packageError: pkg.ok ? null : pkg });
+      }
+      if (what === 'devices') {
+        if (demo) return json(res, 200, { ok: true, source: 'demo', value: [{ id: '00000000-0000-4000-8000-00000000d001', name: 'CONTOSO-LAPTOP', user: 'adele@contoso.com', lastSync: '2026-11-29T14:50:00Z', os: '10.0.26100', compliance: 'compliant' }] });
+        if (!token) return json(res, 200, notAuthorized('intuneDevices'));
+        return json(res, 200, await searchDevices(token, url.searchParams.get('q') || ''));
+      }
+      if (what === 'result') {
+        const ids = { deviceId: url.searchParams.get('deviceId') || '', scriptId: url.searchParams.get('scriptId') || '' };
+        if (demo) return json(res, 200, { ok: true, source: 'demo', found: true, state: 'success', updated: new Date().toISOString(), report: DEMO_ORG.outlook });
+        if (!token) return json(res, 200, notAuthorized('intuneScripts'));
+        return json(res, 200, await readResult(token, ids));
+      }
+      if (what === 'run' && intuneRunPost) {
+        if (!String(req.headers['content-type'] || '').startsWith('application/json')) return json(res, 415, { ok: false, message: 'Send JSON.' });
+        let body = {};
+        try { body = JSON.parse((await readBody(req, 4000)).toString('utf8') || '{}'); } catch { return json(res, 400, { ok: false, message: 'The request was not valid JSON.' }); }
+        const problem = validRun(body);
+        if (problem) return json(res, 400, { ok: false, authorized: true, label: 'Not sent', message: problem });
+        if (demo) return json(res, 200, { ok: true, source: 'demo', sentAt: new Date().toISOString() });
+        if (!token) return json(res, 200, notAuthorized('intuneRun'));
+        const sent = await runOnDevice(token, { deviceId: body.deviceId, scriptId: body.scriptId });
+        logLine('intune.run', { ok: sent.ok, device: body.deviceId, status: sent.status || 200 });
+        return json(res, 200, sent);
+      }
+      return json(res, 404, { ok: false, message: 'Unknown Intune request.' });
+    }
+
     // Config snapshots (Organization > Auditing/Logging > Config snapshots): one click reads the mail flow configuration
     // (read-only) and stores it in the snapshot store when SNAPSHOT_STORE_URL and SNAPSHOT_STORE_API_SCOPE are set, otherwise in the snapshots folder on the PC.
     // Starting one is a POST with a JSON body (the session cookie is SameSite=Lax, so other sites cannot start one).
@@ -519,6 +680,7 @@ const server = createServer(async (req, res) => {
       if (STORE.configured && !snapshotStore) return json(res, 200, { state: 'error', message: 'Sign in first: the snapshot store saves the snapshot with your own sign-in.' });
       return json(res, 200, startSnapshot(session.sid, { exoToken: session.exo?.access_token, ippsToken: session.compliance?.access_token, upn: await ensureUpn(session), label: String(body.label || ''), total: EXPORT_SECTIONS, save: snapshotStore ? snapshotStoreSaver(snapshotStore) : saveSnapshot }));
     }
+    if (feedback && await feedback.handle({ req, res, url, session, json, send, readBody, logLine })) return;
     if (url.pathname === '/api/snapshots') {
       const snapshotStore = snapshotStoreFor(session);
       return json(res, 200, { ...(await listSnapshots({ snapshotStore })), snapshotStore: { configured: STORE.configured, url: STORE.url, problem: STORE.problem, needsSignIn: STORE.configured && !snapshotStore }, job: session?.sid ? snapshotStatus(session.sid) : { state: 'none' }, signedIn: Boolean(session?.sid), exchange: Boolean(session?.exo?.access_token), compliance: Boolean(session?.compliance?.access_token) });
@@ -545,6 +707,47 @@ const server = createServer(async (req, res) => {
         organization: ORG,
         user: url.searchParams.get('user') || '',
         operation: url.searchParams.get('operation') || '',
+        ...exoIdentity(session, await ensureUpn(session)),
+      }));
+    }
+
+    if (url.pathname === '/api/dlp-backtest/types') {
+      return json(res, 200, await loadTypes({ demo: wantsDemo(url, session), ippsToken: session?.compliance?.access_token, organization: ORG, ...exoIdentity(session, await ensureUpn(session)) }));
+    }
+    if (url.pathname === '/api/dlp-backtest/classify') {
+      const q = url.searchParams;
+      return json(res, 200, await loadClassify({
+        demo: wantsDemo(url, session),
+        graphToken: session?.graph?.access_token,
+        ippsToken: session?.compliance?.access_token,
+        mailbox: q.get('mailbox') || '', top: q.get('top') || '', start: q.get('start') || '', end: q.get('end') || '',
+        rules: parseRules(q.get('rules')),
+        organization: ORG,
+        ...exoIdentity(session, await ensureUpn(session)),
+      }));
+    }
+    if (backtestPost) {
+      if (!String(req.headers['content-type'] || '').startsWith('application/json')) return json(res, 415, { ok: false, message: 'Send JSON.' });
+      let body = {};
+      try { body = JSON.parse((await readBody(req, 20000)).toString('utf8') || '{}'); } catch { return json(res, 400, { ok: false, message: 'The request was not valid JSON.' }); }
+      if (body.confirm !== 'create-ex360-backtest-searches') return json(res, 400, { ok: false, authorized: true, label: 'Not confirmed', message: 'Tick the confirmation first: this creates compliance searches in your tenant.' });
+      return json(res, 200, await runSearch({
+        demo: wantsDemo(url, session),
+        ippsToken: session?.compliance?.access_token,
+        mailbox: String(body.mailbox || ''), start: String(body.start || ''), end: String(body.end || ''),
+        rules: parseRules(JSON.stringify(body.rules || [])),
+        organization: ORG,
+        ...exoIdentity(session, await ensureUpn(session)),
+      }));
+    }
+
+    if (url.pathname === '/api/ops') {
+      return json(res, 200, await loadOps({
+        demo: wantsDemo(url, session),
+        area: url.searchParams.get('area') || '',
+        exoToken: session?.exo?.access_token,
+        ippsToken: session?.compliance?.access_token,
+        organization: ORG,
         ...exoIdentity(session, await ensureUpn(session)),
       }));
     }
@@ -589,6 +792,9 @@ const server = createServer(async (req, res) => {
 
     if (url.pathname === '/api/mailboxes') {
       // Single recipient search: every recipient that can receive email, not only user mailboxes.
+      // A real search must never be answered from the Contoso sample just because the sign-in is missing (owner report,
+      // 2026-11-30: "No recipient matched" for the owner's own name right after a rebuild). Same rule as /api/trace.
+      if (!session && url.searchParams.get('demo') !== '1' && process.env.EX360_DEMO !== '1') return json(res, 200, signedOutTrace());
       if (wantsDemo(url, session)) {
         const q = (url.searchParams.get('q') || '').toLowerCase();
         const rows = [...DEMO_MAILBOXES, ...DEMO_RECIPIENTS].filter(m => !q || `${m.displayName} ${m.primary}`.toLowerCase().includes(q));
@@ -604,6 +810,7 @@ const server = createServer(async (req, res) => {
 
     if (url.pathname === '/api/mailbox') {
       const id = url.searchParams.get('id') || '';
+      if (!session && url.searchParams.get('demo') !== '1' && process.env.EX360_DEMO !== '1') return json(res, 200, signedOutTrace());
       if (wantsDemo(url, session)) {
         const mailbox = demoRecipient(id);
         if (!mailbox) return json(res, 200, { ok: false, message: 'No Contoso recipient matches that name.' });
@@ -653,6 +860,74 @@ const server = createServer(async (req, res) => {
       return json(res, 200, { source: 'live', value: session.rights.value });
     }
 
+
+    // Single recipient > Group and DL Memberships.
+    if (url.pathname === '/api/group-memberships') {
+      const address = (url.searchParams.get('address') || '').slice(0, 320);
+      const userId = (url.searchParams.get('id') || '').slice(0, 200);
+      if (!address) return json(res, 400, { ok: false, message: 'Pick a recipient first.' });
+      if (wantsDemo(url, session)) return json(res, 200, { ok: true, source: 'demo', value: demoMemberships() });
+      if (!session?.exo?.access_token) return json(res, 200, { ok: false, ...notAuthorized('exchange') });
+      const [exo, flags] = await Promise.all([
+        runExo({ token: session.exo.access_token, organization: ORG, mode: 'memberships', args: { identity: address }, ...exoIdentity(session, await ensureUpn(session)), timeoutMs: 240000 }),
+        /^[0-9a-f-]{36}$/i.test(userId) ? groupFlags(session.graph?.access_token, userId) : Promise.resolve({ ok: true, value: [] }),
+      ]);
+      if (!exo?.ok) return json(res, 200, exo?.authorized === false ? exo : { ok: false, authorized: true, label: 'Could not read', message: exo?.message || 'Exchange Online PowerShell did not answer.' });
+      const part = name => (exo.commands || []).find(c => c.name === name) || { ok: false };
+      const problems = ['direct', 'nested', 'owned', 'ddl'].filter(n => !part(n).ok).map(n => ({ read: n, message: part(n).error || 'did not answer' }));
+      if (!flags.ok) problems.push({ read: 'graph', message: flags.message || 'Microsoft Graph did not answer.' });
+      const rows = mergeMemberships({ direct: part('direct').value, nested: part('nested').value, owned: part('owned').value, ddl: part('ddl').value }, flags.ok ? flags.value : []);
+      // Dynamic Microsoft 365 groups are in Exchange as GroupMailbox; Graph adds the ones Exchange cannot filter (none
+      // for mail-enabled groups) and marks them dynamic.
+      return json(res, 200, { ok: true, source: 'live', value: rows, problems, readAt: new Date().toISOString() });
+    }
+    if (url.pathname === '/api/group-detail') {
+      const group = (url.searchParams.get('group') || '').slice(0, 320);
+      if (!group) return json(res, 400, { ok: false, message: 'Pick a group first.' });
+      if (wantsDemo(url, session)) return json(res, 200, { ok: true, source: 'demo', value: demoGroupDetail(group) });
+      if (!session?.exo?.access_token) return json(res, 200, { ok: false, ...notAuthorized('exchange') });
+      const exo = await runExo({ token: session.exo.access_token, organization: ORG, mode: 'groupdetail', args: { identity: group }, ...exoIdentity(session, await ensureUpn(session)), timeoutMs: 180000 });
+      const cmd = (exo?.commands || [])[0];
+      if (!exo?.ok || !cmd?.ok) return json(res, 200, exo?.authorized === false ? exo : { ok: false, authorized: true, label: 'Could not read the group', message: exo?.message || cmd?.error || 'Exchange Online PowerShell did not answer.' });
+      return json(res, 200, { ok: true, source: 'live', value: cmd.value[0] });
+    }
+    if (url.pathname === '/api/group-rights') {
+      // Fresh every time (no cache): after an elevation the answer changes.
+      const op = url.searchParams.get('op') || '';
+      const type = url.searchParams.get('type') || '';
+      const need = needFor(op, type);
+      const checks = NEEDS[need]?.exo || [];
+      const config = { e360Url: E360_URL, prefix: GROUP_WRITE_PREFIX, need, activate: NEEDS[need]?.activate || [], graphWrite: need === 'dynm365' ? hasGroupWriteScope(session?.graph?.access_token) : null };
+      if (wantsDemo(url, session)) return json(res, 200, { ok: true, source: 'demo', value: checks.map(c => ({ cmdlet: c.cmdlet, available: true, missing: [] })), ...config });
+      if (!checks.length || need === 'read') return json(res, 200, { ok: true, source: 'live', value: [], ...config });
+      if (!session?.exo?.access_token) return json(res, 200, { ok: false, ...notAuthorized('exchange'), ...config });
+      const exo = await runExo({ token: session.exo.access_token, organization: ORG, mode: 'rights', args: { checks }, ...exoIdentity(session, await ensureUpn(session)), timeoutMs: 90000 });
+      const rows = exo?.ok ? (exo.commands || []).find(c => c.name === 'rights') : null;
+      if (!rows?.ok) return json(res, 200, { ok: false, authorized: true, label: 'Could not check your role', message: exo?.message || 'Exchange Online PowerShell did not answer.', ...config });
+      return json(res, 200, { ok: true, source: 'live', value: rows.value || [], ...config });
+    }
+    if (groupChangePost) {
+      if (!String(req.headers['content-type'] || '').startsWith('application/json')) return json(res, 415, { ok: false, message: 'Send JSON.' });
+      const origin = req.headers.origin;
+      if (origin && !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) && origin !== `${url.protocol}//${url.host}`) return json(res, 403, { ok: false, message: 'Changes are accepted only from Ex360 itself.' });
+      let body = {};
+      try { body = JSON.parse((await readBody(req, 20000)).toString('utf8') || '{}'); } catch { return json(res, 400, { ok: false, message: 'The request was not valid JSON.' }); }
+      if (body.confirm !== CONFIRM_WORD) return json(res, 400, { ok: false, authorized: true, label: 'Not confirmed', message: 'Tick the confirmation first: this changes your tenant.' });
+      const problem = checkChange(body, { prefix: '' });
+      if (problem) return json(res, 400, { ok: false, authorized: true, label: 'Not sent', message: problem });
+      const def = WIZARD_OPS[body.op];
+      logLine('group.change', { op: body.op, prefix: GROUP_WRITE_PREFIX || '(none)' });
+      if (wantsDemo(url, session)) return json(res, 200, { ok: true, source: 'demo', op: body.op, demo: true, ran: [], message: 'Demo: nothing was changed.' });
+      if (def.graph) {
+        if (!hasGroupWriteScope(session?.graph?.access_token)) return json(res, 200, { ok: false, ...notAuthorized('groupWrite') });
+        return json(res, 200, await setMembershipRule(session.graph.access_token, body.group, String(body.rule), { prefix: GROUP_WRITE_PREFIX }));
+      }
+      if (!session?.exo?.access_token) return json(res, 200, { ok: false, ...notAuthorized('exchange') });
+      const args = { op: body.op, group: String(body.group || ''), member: String(body.member || ''), from: String(body.from || ''), value: body.value, filter: String(body.filter || ''), prefix: GROUP_WRITE_PREFIX, types: def.types };
+      const out = await runGroupChange({ token: session.exo.access_token, organization: ORG, args, ...exoIdentity(session, await ensureUpn(session)) });
+      return json(res, 200, out);
+    }
+
     if (url.pathname === '/api/signins') {
       if (wantsDemo(url, session)) {
         const mailbox = demoRecipient(url.searchParams.get('id') || '');
@@ -677,16 +952,240 @@ const server = createServer(async (req, res) => {
       return json(res, 200, { source: 'live', ...result, query: { ...query, account: upn || '' } });
     }
 
+    // Connectors > Queued messages: Get-MessageTraceV2 -Status Pending plus the Defer events of the newest ones. Read-only.
+    // Connectors enrichment: every connector setting, audit changes and 7 days of trace. Read-only.
+    if (url.pathname === '/api/connectors') {
+      const query = { days: TRAFFIC_DAYS, commands: connectorCommands(TRAFFIC_DAYS) };
+      if (!session && url.searchParams.get('demo') !== '1' && process.env.EX360_DEMO !== '1') return json(res, 200, { ...signedOutTrace(), query });
+      if (wantsDemo(url, session)) return json(res, 200, { ...demoConnectors(), query });
+      if (!session.exo?.access_token) return json(res, 200, { ...notAuthorized('exchange'), query });
+      const upn = await ensureUpn(session);
+      const result = await runExo({ token: session.exo.access_token, organization: ORG, mode: 'connectors', ...exoIdentity(session, upn), args: { days: TRAFFIC_DAYS }, timeoutMs: 240000 });
+      // Only smart hosts the tenant's own outbound connectors name can be checked over port 25.
+      const outbound = (result?.commands || []).find(c => c?.name === 'outbound' && c.ok);
+      session.smartHosts = new Set(smartHostsOf(outbound?.value || []));
+      return json(res, 200, { source: 'live', ...result, query: { ...query, account: upn || '' } });
+    }
+    // Organization > Threat policies: every setting of one area's policies, rules or lists, plus 90 days of admin
+    // audit log changes to them. Read-only (mode 'threat' runs only Get- and Search- cmdlets).
+    if (url.pathname === '/api/threat') {
+      const area = url.searchParams.get('area') || '';
+      if (!isThreatArea(area)) return json(res, 200, { ok: false, message: 'Unknown threat policies area.' });
+      const query = { area, commands: threatCommands(area) };
+      if (!session && url.searchParams.get('demo') !== '1' && process.env.EX360_DEMO !== '1') return json(res, 200, { ...signedOutTrace(), query });
+      if (wantsDemo(url, session)) return json(res, 200, { ...demoThreat(area), query });
+      if (!session.exo?.access_token) return json(res, 200, { ...notAuthorized('exchange'), query });
+      const upn = await ensureUpn(session);
+      const result = await runExo({ token: session.exo.access_token, organization: ORG, mode: 'threat', ...exoIdentity(session, upn), args: { area }, timeoutMs: 240000 });
+      return json(res, 200, { source: 'live', ...result, query: { ...query, account: upn || '' } });
+    }
+    // Smart host health: DNS, then EHLO / STARTTLS / QUIT on port 25 to read the certificate. No mail is sent.
+    if (url.pathname === '/api/smarthost') {
+      const host = validSmartHost(url.searchParams.get('host') || '');
+      if (!host) return json(res, 200, { ok: false, message: 'That is not a host name or IPv4 address.' });
+      if (wantsDemo(url, session)) return json(res, 200, demoSmartHost(host));
+      if (!session) return json(res, 200, signedOutTrace());
+      if (!session.smartHosts?.has(host)) return json(res, 200, { ok: false, host, message: 'Ex360 checks only smart hosts named by your outbound connectors. Open the Connectors page again so it reads them first.' });
+      return json(res, 200, { source: 'live', ...(await checkSmartHost(host)) });
+    }
+
+    // Organization > Mail-Flow > Rule test: trace + Transport rule events for the test pack, and the transport rule report for one rule.
+    // Read-only (mode 'ruletest' runs only Get- cmdlets).
+    if (url.pathname === '/api/rule-test') {
+      const args = {
+        sender: (url.searchParams.get('sender') || '').trim().slice(0, 320),
+        rule: (url.searchParams.get('rule') || '').trim().slice(0, 256),
+        days: Math.min(10, Math.max(1, Number(url.searchParams.get('days')) || 2)),
+      };
+      const query = { ...args, commands: ruleTestCommands(args) };
+      if (!session && url.searchParams.get('demo') !== '1' && process.env.EX360_DEMO !== '1') return json(res, 200, { ...signedOutTrace(), query });
+      if (wantsDemo(url, session)) { const d = demoRun(); return json(res, 200, { source: 'demo', commands: [{ name: 'trace', ok: true, value: d.trace }, { name: 'details', ok: true, value: d.details }, { name: 'hits', ok: true, value: d.hits }], query }); }
+      if (!/^[^@\s]+@[^@\s]+$/.test(args.sender)) return json(res, 200, { ok: false, label: 'Sender needed', authorized: true, message: 'Fill in From (the mailbox that sent the test pack).', query });
+      if (!session.exo?.access_token) return json(res, 200, { ...notAuthorized('trace'), query });
+      const upn = await ensureUpn(session);
+      const result = await runExo({ token: session.exo.access_token, organization: ORG, mode: 'ruletest', ...exoIdentity(session, upn), args, timeoutMs: 240000 });
+      return json(res, 200, { source: 'live', ...result, query: { ...query, account: upn || '' } });
+    }
+
+    // Organization > Compliance > Holds and recovery: every mailbox (active, group, inactive, soft-deleted) with every hold,
+    // named from Purview, plus Entra deleted users and groups. Read-only: PowerShell modes 'holds' (Exchange) and
+    // 'holdsipps' (Security & Compliance) run Get- cmdlets only, and Graph is read with GET. Takes a minute on a big tenant.
+    // Organization > Compliance > Retention and hold policies: every policy object that keeps, holds or deletes data.
+    if (url.pathname === '/api/retention-map') {
+      const query = { commands: mapCommands() };
+      if (!session && url.searchParams.get('demo') !== '1' && process.env.EX360_DEMO !== '1') return json(res, 200, { ...signedOutTrace(), query });
+      if (wantsDemo(url, session)) return json(res, 200, { source: 'demo', ok: true, report: shapeMap(demoMap()), query });
+      if (!session.exo?.access_token) return json(res, 200, { ...notAuthorized('exchange'), query });
+      const upn = await ensureUpn(session);
+      const who = exoIdentity(session, upn);
+      const started = Date.now();
+      const [exo, ipps, groupExpiry, organization, skus] = await Promise.all([
+        runExo({ token: session.exo.access_token, organization: ORG, mode: 'retentionmap', ...who, args: {}, timeoutMs: 900000 }),
+        session.compliance?.access_token
+          ? runExo({ token: session.compliance.access_token, organization: ORG, mode: 'retentionmapipps', ...who, args: {}, timeoutMs: 300000 })
+          : Promise.resolve(notAuthorized('ipps', 'Compliance PowerShell is not connected, so Purview policies, labels and eDiscovery holds are not listed. Use Sign in (it connects everything), then Read every policy again.')),
+        session.graph?.access_token ? graphList(session.graph.access_token, '/groupLifecyclePolicies', 'directory', 1) : Promise.resolve(notAuthorized('directory')),
+        // The top of the org chart: the tenant and its subscriptions (Graph GET only).
+        session.graph?.access_token ? graphList(session.graph.access_token, '/organization?$select=id,displayName,verifiedDomains', 'directory', 1) : Promise.resolve(notAuthorized('directory')),
+        session.graph?.access_token ? graphList(session.graph.access_token, '/subscribedSkus?$select=skuPartNumber,capabilityStatus,consumedUnits,prepaidUnits', 'skus', 1) : Promise.resolve(notAuthorized('skus')),
+      ]);
+      if (exo && exo.ok === false && !exo.commands) return json(res, 200, { ...exo, query: { ...query, account: upn || '' } });
+      return json(res, 200, { source: 'live', ok: true, report: shapeMap({ exo, ipps, graph: { groupExpiry, organization, skus } }), seconds: Math.round((Date.now() - started) / 1000), compliance: ipps && ipps.ok !== false ? true : { label: ipps?.label || 'Not read', message: ipps?.message || '', authorized: ipps?.authorized }, query: { ...query, account: upn || '' } });
+    }
+
+    if (url.pathname === '/api/holds') {
+      const limit = folderLimit(url.searchParams.get('folders'));
+      const query = { commands: holdsCommands(), folderLimit: limit };
+      if (!session && url.searchParams.get('demo') !== '1' && process.env.EX360_DEMO !== '1') return json(res, 200, { ...signedOutTrace(), query });
+      if (wantsDemo(url, session)) return json(res, 200, { source: 'demo', ok: true, report: shapeHolds(demoHolds()), query });
+      if (!session.exo?.access_token) return json(res, 200, { ...notAuthorized('exchange'), query });
+      const result = await readHolds(session, { limit });
+      return json(res, 200, { ...result, query: { ...query, account: result.account || '' } });
+    }
+
+    // Holds and recovery > Saved runs: a run that is stored on the PC and compared with the last one (daily), or a full
+    // Recoverable Items refresh (weekly). One run at a time; the page polls /api/holds/runs for the result.
+    if (holdsRunPost) {
+      if (!String(req.headers['content-type'] || '').startsWith('application/json')) return json(res, 415, { started: false, message: 'Send JSON.' });
+      if (!session?.exo?.access_token) return json(res, 200, { started: false, message: 'Sign in first: a saved run reads the tenant with your own sign-in.' });
+      let body = {};
+      try { body = JSON.parse((await readBody(req, 10000)).toString('utf8') || '{}'); } catch { return json(res, 400, { started: false, message: 'The request was not valid JSON.' }); }
+      const kind = body.kind === 'full' ? 'full' : 'daily';
+      const out = startHoldsRun({ kind, limit: folderLimit(body.folders ?? 10000), by: 'you', runner: holdsRunner(session) });
+      return json(res, 200, { started: out.started, job: out.job, message: out.started ? '' : 'A saved run is already running. Its result shows here when it finishes.' });
+    }
+    if (holdsSchedulePost) {
+      if (!String(req.headers['content-type'] || '').startsWith('application/json')) return json(res, 415, { ok: false, message: 'Send JSON.' });
+      if (!session?.graph?.access_token) return json(res, 200, { ok: false, message: 'Sign in first.' });
+      let body = {};
+      try { body = JSON.parse((await readBody(req, 10000)).toString('utf8') || '{}'); } catch { return json(res, 400, { ok: false, message: 'The request was not valid JSON.' }); }
+      const saved = saveSchedule(body, null);
+      return json(res, 200, { ...saved, ...scheduleView() });
+    }
+    if (url.pathname === '/api/holds/runs') {
+      const info = { kinds: RUN_KINDS, rereadRules: REREAD_RULES, auditOperations: AUDIT_OPERATIONS, folder: runsHostDir() };
+      const signedOutRuns = () => json(res, 200, { ...signedOutTrace(), ...info, runs: [], job: { state: 'none' }, ...scheduleView(), latest: null, signedIn: false });
+      // Signed out: the signed-out answer, never the demo runs (wantsDemo() is true without a session).
+      if (!session && url.searchParams.get('demo') !== '1' && process.env.EX360_DEMO !== '1') return signedOutRuns();
+      if (wantsDemo(url, session)) {
+        const { prev, curr } = demoRuns();
+        return json(res, 200, { source: 'demo', ...info, runs: [{ name: 'holds-demo-daily.json', at: curr.at, kind: 'daily', bytes: 48211 }, { name: 'holds-demo-full.json', at: prev.at, kind: 'full', bytes: 50377 }], job: { state: 'none' }, ...scheduleViewDemo(), latest: { ...curr, comparedWith: 'holds-demo-full.json', changes: diffRuns(prev, curr) } });
+      }
+      // Saved runs hold mailbox names, holds and audit entries: only for someone signed in to this Exchange 360.
+      if (!session?.graph?.access_token) return signedOutRuns();
+      const list = listRuns();
+      const latest = list.value[0] ? readRun(list.value[0].name) : null;
+      return json(res, 200, { source: 'live', ...info, runs: list.value, problem: list.problem, job: holdsJob(), ...scheduleView(), latest: latest?.ok ? latest.run : null, signedIn: Boolean(session?.exo?.access_token) });
+    }
+    // Holds and recovery > History: every hold and policy created, changed and deleted, kept on the PC. Sign-in only.
+    if (url.pathname === '/api/holds/history') {
+      const info = { file: historyHostPath(), policyOperations: POLICY_OPERATIONS };
+      if (!session && url.searchParams.get('demo') !== '1' && process.env.EX360_DEMO !== '1') return json(res, 200, { ...signedOutTrace(), ...info, entries: [], total: 0 });
+      if (wantsDemo(url, session)) { const entries = demoHistory(); return json(res, 200, { source: 'demo', ...info, entries, total: entries.length }); }
+      if (!session?.graph?.access_token) return json(res, 200, { ...signedOutTrace(), ...info, entries: [], total: 0 });
+      const got = readHistory();
+      return json(res, 200, { source: 'live', ...info, entries: got.entries.slice(0, 5000), total: got.entries.length, bad: got.bad, problem: got.problem });
+    }
+    if (url.pathname === '/api/holds/history.csv') {
+      if (!session?.graph?.access_token) return json(res, 401, { ...signedOutTrace(), ok: false });
+      const got = readHistory();
+      return send(res, 200, `\ufeff${historyCsv(got.entries)}`, { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="holds-history.csv"' });
+    }
+    if (url.pathname === '/api/holds/runs/file') {
+      if (!session?.graph?.access_token) return json(res, 401, { ...signedOutTrace(), ok: false });
+      const got = readRun(url.searchParams.get('name'));
+      return json(res, got.ok ? 200 : 404, got.ok ? { ok: true, name: got.name, run: got.run } : got);
+    }
+
+    // Mailboxes > Mailbox storage and quotas: the latest saved run (or one picked by name) with the trend from every
+    // saved run. Weekly storage runs: the saved runs, the running job and the schedule. Saved runs hold mailbox names:
+    // only for someone signed in to this Exchange 360.
+    if (url.pathname === '/api/quotas' || url.pathname === '/api/quotas/runs') {
+      const info = { commands: QUOTA_COMMANDS, folder: quotaHostDir() };
+      const signedOutQuotas = () => json(res, 200, { ...signedOutTrace(), ...info, runs: [], run: null, trend: {}, job: { state: 'none' }, ...quotaScheduleView(), signedIn: false });
+      if (!session && url.searchParams.get('demo') !== '1' && process.env.EX360_DEMO !== '1') return signedOutQuotas();
+      if (wantsDemo(url, session)) {
+        const at = new Date().toISOString();
+        const run = summarizeQuotaRun(shapeQuotas(demoQuotaExo()), { at, seconds: 41, account: 'admin@contoso.com', by: 'schedule' });
+        const trend = trendByKey([...demoQuotaHistory(run.rows, at), ...run.rows.filter(r => Number.isFinite(r.bytes)).map(r => ({ at, key: r.key, bytes: r.bytes, limit: r.limit }))]);
+        return json(res, 200, { source: 'demo', ...info, runs: [{ name: 'quota-demo.json', at, bytes: 18211 }], run, trend, job: { state: 'none' }, schedule: { ...QUOTA_DEFAULT_SCHEDULE }, state: { lastResult: 'saved', lastMessage: 'Demo: saved quota-demo.json.' }, next: quotaNextWords(QUOTA_DEFAULT_SCHEDULE), signedIn: true });
+      }
+      if (!session?.graph?.access_token) return signedOutQuotas();
+      const list = listQuotaRuns();
+      const wanted = url.searchParams.get('run');
+      const got = wanted ? readQuotaRun(wanted) : list.value[0] ? readQuotaRun(list.value[0].name) : null;
+      const base = { source: 'live', ...info, runs: list.value, problem: list.problem || (got && !got.ok ? got.message : ''), job: quotaJob(), ...quotaScheduleView(), signedIn: Boolean(session?.exo?.access_token) };
+      if (url.pathname === '/api/quotas/runs') return json(res, 200, base);
+      const history = readQuotaHistory();
+      return json(res, 200, { ...base, run: got?.ok ? got.run : null, trend: trendByKey(history.entries), historyProblem: history.problem, historyBad: history.bad });
+    }
+    if (quotaRunPost) {
+      if (!String(req.headers['content-type'] || '').startsWith('application/json')) return json(res, 415, { started: false, message: 'Send JSON.' });
+      if (!session?.exo?.access_token) return json(res, 200, { started: false, message: 'Sign in first: a saved run reads the tenant with your own sign-in.' });
+      const out = startQuotaRun({ by: 'you', runner: quotaRunner(session) });
+      return json(res, 200, { started: out.started, job: out.job, message: out.started ? '' : 'A storage run is already running. Its result shows here when it finishes.' });
+    }
+    if (quotaSchedulePost) {
+      if (!String(req.headers['content-type'] || '').startsWith('application/json')) return json(res, 415, { ok: false, message: 'Send JSON.' });
+      if (!session?.graph?.access_token) return json(res, 200, { ok: false, message: 'Sign in first.' });
+      let body = {};
+      try { body = JSON.parse((await readBody(req, 10000)).toString('utf8') || '{}'); } catch { return json(res, 400, { ok: false, message: 'The request was not valid JSON.' }); }
+      const saved = saveQuotaSchedule(body, null);
+      return json(res, 200, { ...saved, ...quotaScheduleView() });
+    }
+
+    if (url.pathname === '/api/queue') {
+      const queueArgs = normalizeQueueArgs(name => url.searchParams.get(name));
+      const query = { ...queueArgs, command: queueCommand(queueArgs) };
+      if (!session && url.searchParams.get('demo') !== '1' && process.env.EX360_DEMO !== '1') return json(res, 200, { ...signedOutTrace(), query });
+      if (wantsDemo(url, session)) return json(res, 200, { ...demoQueue(queueArgs), query });
+      if (!session.exo?.access_token) return json(res, 200, { ...notAuthorized('trace'), query });
+      const upn = await ensureUpn(session);
+      const result = await runExo({ token: session.exo.access_token, organization: ORG, mode: 'queue', ...exoIdentity(session, upn), args: queueArgs, timeoutMs: 240000 });
+      return json(res, 200, { source: 'live', ...result, query: { ...query, account: upn || '' } });
+    }
+
     if (url.pathname === '/api/quarantine') {
       const qArgs = {
         recipient: (url.searchParams.get('recipient') || '').slice(0, 320),
         sender: (url.searchParams.get('sender') || '').slice(0, 320),
         days: Math.min(30, Math.max(1, Number(url.searchParams.get('days')) || 14)),
+        all: url.searchParams.get('all') === '1',
       };
       if (wantsDemo(url, session)) return json(res, 200, demoQuarantine(qArgs));
       if (!session.exo?.access_token) return json(res, 200, notAuthorized('exchange'));
       const result = await runExo({ token: session.exo.access_token, organization: ORG, mode: 'quarantine', ...exoIdentity(session, await ensureUpn(session)), args: qArgs });
       return json(res, 200, { source: 'live', ...result });
+    }
+
+    // Single recipient > Lockouts and quarantine, and Mail clients and devices; Organization > Messaging apps. Read-only.
+    if (url.pathname === '/api/lockouts' || url.pathname === '/api/mail-clients') {
+      const address = (url.searchParams.get('address') || '').slice(0, 320);
+      const upn = (url.searchParams.get('upn') || '').slice(0, 320);
+      const userId = (url.searchParams.get('id') || '').slice(0, 64);
+      const period = url.searchParams.get('period') || 'D30';
+      if (!address) return json(res, 400, { ok: false, message: 'Pick a recipient first.' });
+      const lockouts = url.pathname === '/api/lockouts';
+      if (wantsDemo(url, session)) return json(res, 200, lockouts ? demoLockouts() : demoMailClients(period));
+      if (!session.graph?.access_token) return json(res, 200, notAuthorized('directory'));
+      const exoMode = what => async () => {
+        if (!session.exo?.access_token) return { ok: false, ...notAuthorized('exchange') };
+        return runExo({ token: session.exo.access_token, organization: ORG, mode: 'recipientextra', args: { identity: address, upn, what }, ...exoIdentity(session, await ensureUpn(session)), timeoutMs: 180000 });
+      };
+      // Two Exchange runs side by side: this person, and the organization-wide lists.
+      if (lockouts) return json(res, 200, await loadLockouts({ token: session.graph.access_token, id: userId, upn, address, exo: exoMode('lockout'), exoOrg: exoMode('lockoutOrg') }));
+      const exoDevices = async () => {
+        const parts = exoParts(await exoMode('devices')());
+        const read = parts?.error || parts?.devices || { ok: false, authorized: true, label: 'Could not read', message: 'Exchange Online PowerShell did not answer.' };
+        return read.ok ? { ok: true, value: deviceRows(read.value) } : read;
+      };
+      return json(res, 200, await loadMailClients({ token: session.graph.access_token, id: userId, upn, address, exoDevices, period }));
+    }
+    if (url.pathname === '/api/email-apps') {
+      const period = url.searchParams.get('period') || 'D30';
+      if (wantsDemo(url, session)) return json(res, 200, demoEmailApps(period));
+      if (!session.graph?.access_token) return json(res, 200, notAuthorized('reports'));
+      return json(res, 200, await loadEmailApps({ token: session.graph.access_token, period }));
     }
 
     if (url.pathname === '/api/recipient-extra') {
@@ -699,10 +1198,9 @@ const server = createServer(async (req, res) => {
       const exo = async () => {
         if (!session.exo?.access_token) return { ok: false, ...notAuthorized('exchange') };
         const raw = await runExo({ token: session.exo.access_token, organization: ORG, mode: 'recipientextra', args: { identity: address, what }, ...exoIdentity(session, await ensureUpn(session)), timeoutMs: 180000 });
-        if (!raw?.ok) return { ok: false, authorized: true, label: 'Could not read', message: raw?.message || 'Exchange Online PowerShell did not answer.' };
+        if (!raw?.ok && !raw?.commands) return raw?.authorized === false ? { ...raw, ok: false } : { ok: false, authorized: true, label: 'Could not read', message: raw?.message || 'Exchange Online PowerShell did not answer.' };
         const cmd = (raw.commands || [])[0];
-        if (!cmd?.ok) return { ok: false, authorized: !/not authorized|access denied|isn't recognized|is not recognized/i.test(cmd?.error || ''), label: /not authorized|access denied/i.test(cmd?.error || '') ? 'Not authorized' : 'Could not read', message: cmd?.error || 'The read failed.' };
-        return { ok: true, value: cmd.value || [] };
+        return cmd ? exoPart(cmd) : { ok: false, authorized: true, label: 'Could not read', message: 'Exchange Online PowerShell returned nothing.' };
       };
       const graphUser = encodeURIComponent(/^[0-9a-f-]{36}$/i.test(userId) ? userId : address);
       if (what === 'devices') { const r = await exo(); return json(res, 200, r.ok ? { ok: true, source: 'live', value: deviceRows(r.value) } : r); }
@@ -757,7 +1255,7 @@ const server = createServer(async (req, res) => {
     if (!file || !existsSync(file) || !statSync(file).isFile()) return send(res, 404, 'Not found');
     const type = TYPES[path.extname(file)] || 'application/octet-stream';
     if (req.method === 'HEAD') return send(res, 200, '', { 'content-type': type });
-    res.writeHead(200, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+    res.writeHead(200, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'strict-transport-security': HSTS });
     createReadStream(file).pipe(res);
     return;
   } catch (error) {
@@ -775,9 +1273,78 @@ function signInFailure(text) {
 function accountFromToken(access) {
   try {
     const payload = JSON.parse(Buffer.from(access.split('.')[1], 'base64url').toString('utf8'));
-    return { name: payload.name || '', username: payload.preferred_username || payload.upn || '', tenant: payload.tid || '' };
-  } catch { return { name: '', username: '', tenant: '' }; }
+    return { name: payload.name || '', username: payload.preferred_username || payload.upn || '', tenant: payload.tid || '', oid: payload.oid || '' };
+  } catch { return { name: '', username: '', tenant: '', oid: '' }; }
 }
+
+// Holds and recovery: every read the report makes, with the person's own tokens. Used by Run the report, by saved runs
+// and by the schedule. `prev` (daily runs) and `audit` (saved runs) come from server/holds-runs.mjs.
+async function readHolds(session, { limit, prev = null, audit = null } = {}) {
+  const upn = await ensureUpn(session);
+  const who = exoIdentity(session, upn);
+  const started = Date.now();
+  const graphToken = session.graph?.access_token;
+  const args = { folderLimit: limit, ...(prev ? { folderMode: 'daily', prev } : {}), ...(audit ? { audit } : {}) };
+  // Saved runs (audit set) also read every Purview policy setting (the Retention and hold policies read), for the
+  // history of holds and policies created, changed and deleted (lib/holds-history.js historyInput).
+  const wantHistory = Boolean(audit);
+  const [exo, ipps, deletedUsers, deletedGroups, policyIpps] = await Promise.all([
+    runExo({ token: session.exo.access_token, organization: ORG, mode: 'holds', ...who, args, timeoutMs: Math.min(3 * 3600000, 600000 + limit * 2000) }),
+    session.compliance?.access_token
+      ? runExo({ token: session.compliance.access_token, organization: ORG, mode: 'holdsipps', ...who, args: {}, timeoutMs: 300000 })
+      : Promise.resolve(notAuthorized('ipps', 'Compliance PowerShell is not connected, so hold GUIDs cannot be turned into policy and case names. Use Sign in (it connects everything), then Run the report again.')),
+    graphToken ? graphList(graphToken, '/directory/deletedItems/microsoft.graph.user?$select=id,displayName,userPrincipalName,mail,deletedDateTime&$top=100', 'users', 10) : Promise.resolve(notAuthorized('users')),
+    graphToken ? graphList(graphToken, '/directory/deletedItems/microsoft.graph.group?$select=id,displayName,mail,groupTypes,deletedDateTime&$top=100', 'directory', 10) : Promise.resolve(notAuthorized('directory')),
+    !wantHistory ? Promise.resolve(null) : session.compliance?.access_token
+      ? runExo({ token: session.compliance.access_token, organization: ORG, mode: 'retentionmapipps', ...who, args: {}, timeoutMs: 300000 })
+      : Promise.resolve(notAuthorized('ipps', 'Compliance PowerShell is not connected, so Purview policies were not read for the history.')),
+  ]);
+  if (exo && exo.ok === false && !exo.commands) return { ...exo, account: upn || '' };
+  const report = shapeHolds({ exo, ipps, graph: { deletedUsers, deletedGroups } });
+  return { source: 'live', ok: true, report, ...(wantHistory ? { history: { ipps: policyIpps, exo } } : {}), seconds: Math.round((Date.now() - started) / 1000), account: upn || '', compliance: ipps && ipps.ok !== false ? true : { label: ipps?.label || 'Not read', message: ipps?.message || '', authorized: ipps?.authorized } };
+}
+// A saved run's reader for one sign-in: renews the tokens first (a full run on a big tenant can take hours).
+function holdsRunner(session) {
+  return async ({ limit, prev, audit }) => {
+    await refreshSession(session).catch(() => {});
+    if (!session.exo?.access_token) return { ok: false, message: 'The Exchange sign-in has ended. Sign in again, then Run and save.' };
+    return readHolds(session, { limit, prev, audit });
+  };
+}
+function scheduleViewDemo() {
+  return { schedule: { enabled: true, time: '06:00', fullDay: 'Sun', timeZone: 'America/Los_Angeles', fullLimit: 10000, dailyLimit: 10000 }, state: { lastResult: 'saved', lastMessage: 'Demo: saved holds-demo-daily.json.' }, next: 'Tomorrow at 06:00 (America/Los_Angeles). Full run every Sunday.' };
+}
+// The schedule uses the most recently used sign-in that can read Exchange (the same choice the AI tools make).
+startHoldsScheduler({
+  getRunner: async () => {
+    let best = null;
+    for (const s of sessions.values()) if (s.exo?.access_token && s.graph?.refresh_token && (!best || (s.seenAt || 0) > (best.seenAt || 0))) best = s;
+    return best ? holdsRunner(best) : null;
+  },
+  log: (event, fields) => logLine(event, fields),
+});
+
+// Mailbox storage and quotas: one read-only PowerShell run (mode 'quotas') with the person's own token. Used by Run and
+// save now and by the weekly schedule. Renews the tokens first.
+function quotaRunner(session) {
+  return async () => {
+    await refreshSession(session).catch(() => {});
+    if (!session.exo?.access_token) return { ok: false, message: 'The Exchange sign-in has ended. Sign in again, then Run and save now.' };
+    const upn = await ensureUpn(session);
+    const started = Date.now();
+    const exo = await runExo({ token: session.exo.access_token, organization: ORG, mode: 'quotas', ...exoIdentity(session, upn), args: {}, timeoutMs: 3 * 3600000 });
+    if (!exo || exo.ok === false) return { ok: false, message: exo?.message || exo?.label || 'The Exchange read failed.', account: upn || '' };
+    return { ok: true, shaped: shapeQuotas(exo), seconds: Math.round((Date.now() - started) / 1000), account: upn || '' };
+  };
+}
+startQuotaScheduler({
+  getRunner: async () => {
+    let best = null;
+    for (const s of sessions.values()) if (s.exo?.access_token && s.graph?.refresh_token && (!best || (s.seenAt || 0) > (best.seenAt || 0))) best = s;
+    return best ? quotaRunner(best) : null;
+  },
+  log: (event, fields) => logLine(event, fields),
+});
 
 server.listen(PORT, HOST, () => {
   console.log(`Exchange 360 listening on http://${HOST}:${PORT}`);

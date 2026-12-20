@@ -36,7 +36,7 @@ Direction (inbound or outbound), the outside address, the subject, body and atta
 
 ## Fill it from a real message
 
-Under **Test message**, open **Fill it from a real message**. Paste the message's header block (Outlook: File > Properties > Internet headers, or Message trace), paste a whole message, or choose a .eml or .msg file. **Fill the form and predict** reads what NextHop needs, fills the form and runs the prediction. A table shows each value and the header it came from:
+Under **Test message**, open **Fill it from a real message**. Paste the message's header block (Outlook: File > Properties > Internet headers, or Message trace), paste a whole message, or choose a .eml or .msg file. A chosen file is read and predicted straight away; for pasted headers click **Read the pasted headers and predict**. Either way NextHop reads what it needs, fills the form and runs the prediction, so **Predict mail flow** (renamed **Predict again with my changes** after a fill) is only needed if you change a field. A table shows each value and the header it came from:
 
 | Field | Read from |
 | --- | --- |
@@ -64,6 +64,8 @@ After a prediction the path lights up: each step says **Passed**, **Stopped here
 - Outbound: sender mailbox and groups; outbound spam; anti-malware; mail flow rules; DLP and auto-labeling; journaling; remote domains; DKIM signing; outbound connectors; outside recipient.
 
 A message is tracked exactly as on the Message path (the same objects lit in the same tones with the same step numbers, the same flyout), and a line joins the objects that acted in step order. The columns follow the engine's order, so the line only moves right; the recipient mailbox is also looked up at the front door, and the line meets it where the message is delivered. **Copy route as text** copies one line per object.
+
+A colour key sits under the outcome: **Acted on it** (blue: changed, tagged, copied or routed the message), **Checked, no effect** (green: NextHop checked it and it let the message through), **Not used** (grey), **Worth a look** (yellow: test mode or a warning) and **Stopped or blocked it** (red). Green is NextHop's prediction, not an Exchange log: message trace, the DLP X-headers and Purview audit record DLP only when a rule matches. DLP lights only policies with an Exchange email location that covers the sender; Teams, devices and Copilot policies are never shown as checked for email.
 
 ## Page layout
 

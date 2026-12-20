@@ -1,61 +1,70 @@
-/* Exchange 360. Looks like the Azure portal and the Microsoft 365 admin center (Fluent UI): a blue suite bar,
-   a left nav, a command bar, white panes on a light grey page, and DetailsList-style tables.
-   Neutrals, the type ramp and status colours come from 360-base.css.
-   Buttons use their own fills so they never disappear into the page, and disabled buttons are grey and dashed. */
+/* Exchange 360 on the 360 standard (360-base.css): Inter, the shared type scale and status colours, the 240px rail with
+   the brand and app switcher at its top, and one accent. Exchange 360's accent is green (OKLCH hue 145), matching its
+   green-tinted palette below. Buttons use their own fills so they never disappear into the page, and disabled buttons
+   are grey and dashed. */
 :root{
-  --accent:#0078d4;
-  --accent-strong:#0078d4;
-  --accent-hover:#106ebe;
+  --accent:#126b34; /* 4.5:1 on the page, panes and every row shade */
+  --accent-strong:#126b34;
+  --accent-hover:#0d5a2b;
   --accent-ink:#ffffff;
-  --accent-soft:#deecf9;
-  --suite-bg:#0078d4;
-  --suite-fg:#ffffff;
-  --btn-bg:#eff6fc;
-  --btn-fg:#201f1e;
-  --btn-border:#0078d4;
-  --btn-hover-bg:#deecf9;
-  --btn-off-bg:#edebe9;
-  --btn-off-fg:#605e5c;
-  --btn-off-border:#8a8886;
+  --accent-soft:#d6efdd;
+  --btn-bg:#dcf0e1;
+  --btn-fg:#152215;
+  --btn-border:#126b34;
+  --btn-hover-bg:#c3e3cc;
+  --btn-off-bg:#e1e6e1;
+  --btn-off-fg:#536553;
+  --btn-off-border:#7a8a7a;
+  --line-strong:#7d8f7d;
+  --radius:6px;
+  --radius-card:8px;
+  --shadow-4:0 1px 3px rgba(0,0,0,.08);
+  --shadow-16:0 6px 16px rgba(0,0,0,.14);
+  --shadow-64:0 24px 56px rgba(0,0,0,.24);
 }
 :root[data-theme="dark"]{
-  --accent:#6cb8f6;
-  --accent-strong:#2899f5;
-  --accent-hover:#3aa0f3;
-  --accent-ink:#1b1a19;
-  --accent-soft:#1f3a52;
-  --suite-bg:#201f1e;
-  --suite-fg:#f3f2f1;
-  --btn-bg:#243a4f;
-  --btn-fg:#f3f2f1;
-  --btn-border:#6cb8f6;
-  --btn-hover-bg:#2d4a64;
-  --btn-off-bg:#3b3a39;
-  --btn-off-fg:#c8c6c4;
-  --btn-off-border:#8a8886;
+  --accent:#6fd08f;
+  --accent-strong:#6fd08f;
+  --accent-hover:#85dba1;
+  --accent-ink:#0d170d;
+  --accent-soft:#1c3a25;
+  --btn-bg:#1f3a27;
+  --btn-fg:#e0e9e0;
+  --btn-border:#6fd08f;
+  --btn-hover-bg:#27482f;
+  --btn-off-bg:#232c23;
+  --btn-off-fg:#9fb39f;
+  --btn-off-border:#6b7f6b;
+  --line-strong:#5f735f;
 }
 @media (prefers-color-scheme:dark){
   :root:not([data-theme="light"]){
-    --accent:#6cb8f6;--accent-strong:#2899f5;--accent-hover:#3aa0f3;--accent-ink:#1b1a19;--accent-soft:#1f3a52;
-    --suite-bg:#201f1e;--suite-fg:#f3f2f1;
-    --btn-bg:#243a4f;--btn-fg:#f3f2f1;--btn-border:#6cb8f6;--btn-hover-bg:#2d4a64;
-    --btn-off-bg:#3b3a39;--btn-off-fg:#c8c6c4;--btn-off-border:#8a8886;
+    --accent:#6fd08f;--accent-strong:#6fd08f;--accent-hover:#85dba1;--accent-ink:#0d170d;--accent-soft:#1c3a25;
+    --btn-bg:#1f3a27;--btn-fg:#e0e9e0;--btn-border:#6fd08f;--btn-hover-bg:#27482f;
+    --btn-off-bg:#232c23;--btn-off-fg:#9fb39f;--btn-off-border:#6b7f6b;--line-strong:#5f735f;
   }
 }
+/* Exchange 360 palette: page, pane, line, text and table-stripe colours tinted green, so no two 360 apps share a
+   background. Generated in OKLCH. Text and status colours keep 4.5:1 (WCAG AA) on the page, panes and every row shade,
+   and the green accent keeps 4.5:1 on the page and panes, in
+   light and dark. Table in the PR (2026-12-05). */
+:root{--row-odd:#e5f1e5;--row-even:#ddebdd;--bg:#ebf6eb;--surface:#fafdfa;--surface-2:#e7f2e6;--line:#cfdecf;--fg:#152215;--muted:#536553;--code-bg:#e7f2e7;--row-hover:#e2ede1;--row-selected:#d8e6d8;--row-a:#e5f1e5;--row-b:#ddebdd;--row-stripe-hover:#d8e7d8;--row-stripe-selected:#d3e2d3}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--row-odd:#182619;--row-even:#1e2d1f;--bg:#0d170d;--surface:#152015;--surface-2:#1a271b;--line:#283828;--fg:#e0e9e0;--muted:#9fb39f;--code-bg:#101a10;--row-hover:#1a271b;--row-selected:#213021;--row-a:#182619;--row-b:#1e2d1f;--row-stripe-hover:#233123;--row-stripe-selected:#273427}}
+:root[data-theme="dark"]{--row-odd:#182619;--row-even:#1e2d1f;--bg:#0d170d;--surface:#152015;--surface-2:#1a271b;--line:#283828;--fg:#e0e9e0;--muted:#9fb39f;--code-bg:#101a10;--row-hover:#1a271b;--row-selected:#213021;--row-a:#182619;--row-b:#1e2d1f;--row-stripe-hover:#233123;--row-stripe-selected:#273427}
 
 *{box-sizing:border-box}
-body{margin:0;display:grid;grid-template-columns:248px 1fr;grid-template-rows:48px 1fr;min-height:100vh;background:var(--bg);color:var(--fg)}
+body{margin:0;display:grid;grid-template-columns:240px 1fr;min-height:100vh;background:var(--bg);color:var(--fg)}
 a{color:var(--accent);text-decoration:none}
 a:hover{text-decoration:underline}
 :focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-/* Suite bar: the 48px band across the top of every Microsoft admin portal. */
-.suite-bar{grid-column:1 / -1;display:flex;align-items:center;gap:12px;height:48px;padding:0 16px;background:var(--suite-bg);color:var(--suite-fg);position:sticky;top:0;z-index:6}
-.suite-bar .brand{display:flex;gap:10px;align-items:center;padding:0;color:inherit}
-.brand strong{display:block;font-size:var(--text-base);font-weight:var(--weight-semibold)}
-.brand small{color:inherit;opacity:.85;font-size:var(--text-xs)}
-.brand .brand-text{display:flex;gap:8px;align-items:baseline}
-.mark{width:28px;height:28px;border-radius:var(--radius);background:var(--suite-fg);color:var(--suite-bg);display:grid;place-items:center;font-weight:var(--weight-semibold);font-size:var(--text-xs)}
-.sidebar{background:var(--surface);border-right:1px solid var(--line);display:flex;flex-direction:column;position:sticky;top:48px;height:calc(100vh - 48px)}
+/* The rail: brand, app switcher, pages, then sign-in and theme at the bottom (360 standard, no top bar). */
+.sidebar{background:var(--surface);border-right:1px solid var(--line);display:flex;flex-direction:column;position:sticky;top:0;height:100vh;height:100dvh}
+.brand{display:flex;gap:10px;align-items:center;padding:20px 16px 12px;color:var(--fg);text-decoration:none}
+.brand:hover{text-decoration:none}
+.brand .brand-text{display:grid;gap:2px;min-width:0}
+.brand strong{font-size:var(--text-md);font-weight:var(--weight-semibold);line-height:var(--leading-tight)}
+.brand small{color:var(--muted);font-size:var(--text-xs);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mark{flex:none;width:32px;height:32px;border-radius:var(--radius);background:var(--accent-strong);color:var(--accent-ink);display:grid;place-items:center;font-weight:var(--weight-semibold);font-size:var(--text-sm)}
 #app-switcher{padding:10px 12px 6px}
 .app-switcher-toggle{cursor:pointer;list-style:none;font-size:var(--text-sm);color:var(--muted)}
 .app-switcher-toggle::-webkit-details-marker{display:none}
@@ -67,9 +76,19 @@ a:hover{text-decoration:underline}
 .app-switch-item[aria-current="page"]{background:var(--accent-soft)}
 #navigation{overflow:auto;padding:0 0 12px;flex:1}
 .nav-label{color:var(--fg)}
+/* Groups inside a section (Exchange 360 only): a button or page link that folds the pages under it. */
+.nav-group{width:100%;margin:0;border:0;background:none;color:inherit;font:inherit;font-size:var(--text-sm);text-align:left;cursor:pointer}
+.nav-group .nav-group-text{flex:1}
+/* A group that is also a page: the strip around its chevron folds the group (nav-sections.js CHEVRON_HIT), so give it room. */
+a.nav-group .nav-chevron{margin-left:12px;margin-right:8px}
+.nav-group[aria-expanded="false"] .nav-chevron{transform:rotate(-45deg)}
+.nav-child{padding-left:30px!important}
+.nav-child[data-depth="2"]{padding-left:46px!important}
+.nav-child[data-depth="3"]{padding-left:62px!important}
+.nav-group-collapsed{display:none!important}
 .nav-item{min-height:36px;padding:0 16px;border-radius:0;color:inherit;text-decoration:none}
 .nav-item:hover{background:var(--row-hover);text-decoration:none}
-.nav-item.active,.nav-item[aria-current="page"]{background:var(--row-selected);color:var(--fg);font-weight:var(--weight-semibold);box-shadow:inset 3px 0 0 var(--accent)}
+.nav-item.active,.nav-item[aria-current="page"]{background:var(--accent-soft);color:var(--fg);font-weight:var(--weight-semibold);box-shadow:inset 3px 0 0 var(--accent)}
 .nav-item .icon{color:var(--accent)}
 .nav-item.not-applicable{color:var(--muted);opacity:.7}
 .na-tag{margin-left:auto;font-size:var(--text-xs);font-weight:var(--weight-semibold);letter-spacing:.04em;padding:0 6px;border-radius:var(--radius);border:1px dashed var(--line-strong);color:var(--muted)}
@@ -79,8 +98,8 @@ a:hover{text-decoration:underline}
 @media (prefers-reduced-motion:reduce){.loading::before{animation:none}}
 .sidebar-bottom{border-top:1px solid var(--line);padding:12px;display:grid;gap:8px}
 .main{min-width:0;padding:0 32px 48px}
-/* Command bar: the strip under the suite bar in Azure and the Microsoft 365 admin center. */
-.topbar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;min-height:44px;margin:0 -32px 0;padding:6px 32px;background:var(--surface);border-bottom:1px solid var(--line)}
+/* Context bar (360 standard, 56px): sign-in state, connections and Read again, across the top of the page area. */
+.topbar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;min-height:56px;margin:0 -32px 0;padding:6px 32px;background:var(--surface);border-bottom:1px solid var(--line)}
 .connections{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .connection{display:inline-flex;gap:6px;align-items:center}
 .not-authorized .btn,.connections .btn{text-decoration:none;display:inline-flex}
@@ -89,6 +108,21 @@ a:hover{text-decoration:underline}
 #nav-toggle{display:none}
 .page-heading{margin:20px 0 16px}
 .page-heading h1{margin:0}
+.page-title-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
+/* Favorites strip (favorites.js): pages starred with Add to favorites, across the top under the command bar. */
+.favorites-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin:0 -32px;padding:6px 32px;background:var(--surface);border-bottom:1px solid var(--line)}
+.favorites-label{font-size:var(--text-sm);font-weight:var(--weight-semibold);margin-right:4px}
+.favorites-list{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.favorites-empty{font-size:var(--text-sm)}
+/* The star buttons are gold so they are easy to find: gold fill with dark text when not starred, dark text on a
+   deeper gold when starred. Never the page colour; disabled stays the grey dashed .btn:disabled. */
+.btn.favorite-star{background:#ffd335;color:#201f1e;border-color:#8a6d00}
+.btn.favorite-star:hover{background:#ffc400;border-color:#6b5400}
+.btn.favorite-star.is-favorite{background:#ffb900;color:#201f1e;border-color:#6b5400}
+.btn.favorite-star[hidden]{display:none}
+/* Hide navigation: the left pane folds away and the page takes the full width. */
+html.nav-hidden body{grid-template-columns:1fr}
+html.nav-hidden .sidebar{display:none}
 .page-heading p{max-width:80ch;color:var(--muted);margin:6px 0 0}
 .page-heading #fold-all{margin-top:10px}
 .badge{display:inline-flex;align-items:center;font-size:var(--text-xs);font-weight:var(--weight-semibold);letter-spacing:.02em;padding:1px 8px;border-radius:var(--radius);border:1px solid var(--line)}
@@ -97,21 +131,21 @@ a:hover{text-decoration:underline}
 .grid{display:grid;gap:16px}
 .grid-3{grid-template-columns:repeat(3,minmax(0,1fr))}
 .grid-2{grid-template-columns:repeat(2,minmax(0,1fr))}
-/* Panes are Fluent cards: white, 4px corners, depth-4 shadow. */
+/* Panes: the panel colour, 8px corners, a light shadow. */
 .panel{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-card);box-shadow:var(--shadow-4);padding:16px 20px}
 .panel > h2,.panel > h3{margin:0}
 .stack{display:grid;gap:12px}
 .spread{display:flex;justify-content:space-between;gap:12px;align-items:center}
 .muted{color:var(--muted)}
 .metric{font-size:var(--text-2xl);font-weight:var(--weight-semibold);line-height:var(--leading-tight)}
-/* Callouts are Fluent message bars. */
+/* Callouts: a coloured left edge on the matching soft status colour. */
 .callout{border:0;border-left:4px solid var(--info);background:var(--info-soft);border-radius:var(--radius);padding:8px 12px}
 .callout.warn{border-left-color:var(--warn);background:var(--warn-soft)}
 .callout.crit{border-left-color:var(--crit);background:var(--crit-soft)}
 .callout.ok{border-left-color:var(--ok);background:var(--ok-soft)}
 .not-authorized{border:0;border-left:4px solid var(--crit);background:var(--crit-soft);color:var(--fg);border-radius:var(--radius);padding:8px 12px}
 .not-authorized strong{color:var(--crit)}
-/* Tables look like Fluent DetailsList: 42px header and rows, a thin line under each row, grey on hover. */
+/* Tables: 42px header, a thin line under each row. */
 table{width:100%;border-collapse:collapse}
 th,td{text-align:left;padding:11px 12px;border-bottom:1px solid var(--line);vertical-align:top;font-size:var(--text-base);line-height:20px}
 thead th{padding:0 4px;height:42px;vertical-align:middle;font-weight:var(--weight-semibold);color:var(--fg);border-bottom:1px solid var(--line);white-space:nowrap}
@@ -123,7 +157,7 @@ tbody tr:nth-child(even){background:var(--row-b)}
 tbody tr:hover{background:var(--row-stripe-hover)}
 tbody tr.is-selected,tbody tr.is-selected:hover{background:var(--row-stripe-selected);box-shadow:inset 3px 0 0 var(--accent)}
 .table-wrap{overflow:auto}
-/* Buttons: Fluent shape (2px corners, 32px tall, semibold), filled so they never match the page. */
+/* Buttons: 32px tall, semibold, filled so they never match the page. */
 .btn{display:inline-flex;align-items:center;justify-content:center;min-height:32px;background:var(--btn-bg);color:var(--btn-fg);border:1px solid var(--btn-border);border-radius:var(--radius);padding:0 16px;cursor:pointer;font-weight:var(--weight-semibold);text-decoration:none;line-height:1.2}
 .btn:hover{background:var(--btn-hover-bg);text-decoration:none}
 .btn.primary{background:var(--accent-strong);color:var(--accent-ink);border-color:var(--accent-strong)}
@@ -131,7 +165,7 @@ tbody tr.is-selected,tbody tr.is-selected:hover{background:var(--row-stripe-sele
 .btn:disabled,.btn:disabled:hover{background:var(--btn-off-bg);color:var(--btn-off-fg);border-style:dashed;border-color:var(--btn-off-border);cursor:not-allowed}
 .btn.sm{min-height:24px;padding:0 8px;font-size:var(--text-sm)}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-/* Inputs: Fluent TextField. */
+/* Inputs. */
 input[type="text"],input[type="search"],input[type="number"],textarea,select{background:var(--surface);color:var(--fg);border:1px solid var(--line-strong);border-radius:var(--radius);padding:5px 8px;min-height:32px;width:100%}
 input[type="text"]:hover,input[type="search"]:hover,input[type="number"]:hover,textarea:hover,select:hover{border-color:var(--fg)}
 input[type="text"]:focus,input[type="search"]:focus,input[type="number"]:focus,textarea:focus,select:focus{outline:none;border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
@@ -150,9 +184,12 @@ dd{margin:0 0 8px}
 .portal-list{display:grid;gap:4px;margin:8px 0 0;padding:0;list-style:none}
 @media (max-width:860px){
   body{grid-template-columns:1fr}
-  .sidebar{position:fixed;z-index:5;top:48px;transform:translateX(-105%);width:min(320px,88vw);transition:transform .15s ease}
+  .sidebar{position:fixed;z-index:5;top:0;transform:translateX(-105%);width:min(320px,88vw);transition:transform .15s ease}
   body.nav-open .sidebar{transform:none}
   #nav-toggle{display:inline-flex}
+  #nav-hide{display:none}
+  html.nav-hidden .sidebar{display:flex}
+  .favorites-bar{margin:0 -16px;padding:6px 16px}
   .grid-3,.grid-2{grid-template-columns:1fr}
   .main{padding:0 16px 32px}
   .topbar{margin:0 -16px;padding:6px 16px}
@@ -222,6 +259,10 @@ dd{margin:0 0 8px}
 .col-menu{position:fixed;z-index:30;width:240px;display:grid;gap:6px;padding:8px;background:var(--surface);color:var(--fg);border:1px solid var(--line);border-radius:var(--radius-card);box-shadow:var(--shadow-16)}
 .col-menu .btn{justify-content:flex-start}
 .col-menu-label{font-size:var(--text-xs);color:var(--muted);margin-top:4px}
+.col-menu-checks{display:flex;flex-direction:column;gap:2px;max-height:220px;overflow-y:auto;padding:2px 0}
+.col-menu-check{display:flex;align-items:center;gap:8px;font-size:var(--text-sm);cursor:pointer;padding:2px 4px;border-radius:4px}
+.col-menu-check:hover{background:var(--hover,rgba(127,127,127,.12))}
+.col-menu-check input{margin:0;accent-color:var(--accent)}
 tr.clickable{cursor:pointer}
 /* Rows with children: a fold button before the name, children in a full-width row underneath (indented). */
 .row-fold{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;margin-right:6px;padding:0;border:1px solid var(--line);border-radius:var(--radius-control,4px);background:var(--surface);color:var(--fg);cursor:pointer;vertical-align:middle}
@@ -440,3 +481,124 @@ td:has(> .obj-cell),th:has(> .obj-cell){min-width:15rem}
 .ps-block{display:grid;gap:2px;margin-top:4px}
 .ps-label{font-size:var(--text-xs);color:var(--muted)}
 .ps-pre{margin:0;font-size:var(--text-xs);white-space:pre-wrap;overflow-wrap:anywhere}
+/* NextHop compared with message trace: two columns that share rows, so the same stage lines up, and long names
+   such as a transport server wrap inside their own cell instead of running into the text beside them. */
+.nh-compare{display:grid;gap:2px;width:100%;min-width:0}
+.nh-cmp-head,.nh-cmp-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.nh-cmp-head > div{font-weight:var(--weight-semibold);padding:6px 6px 6px 10px;border-bottom:1px solid var(--line)}
+.nh-cmp-row:nth-child(odd){background:var(--row-a)}
+.nh-cmp-row:nth-child(even){background:var(--row-b)}
+.nh-compare .nh-cmp-step{display:grid;grid-template-columns:2rem minmax(0,1fr);gap:10px;align-items:start;min-width:0;padding:8px 6px}
+.nh-cmp-body{display:grid;grid-template-columns:minmax(8rem,14rem) minmax(0,1fr);gap:10px;min-width:0}
+.nh-cmp-body > span{min-width:0;overflow-wrap:anywhere}
+.nh-cmp-none{color:var(--muted);font-style:italic;border-left:4px dashed var(--line);border-radius:4px;display:flex!important;align-items:center}
+@media (max-width:1100px){.nh-cmp-body{grid-template-columns:minmax(0,1fr);gap:2px}}
+@media (max-width:720px){.nh-cmp-head{display:none}.nh-cmp-row{grid-template-columns:minmax(0,1fr)}}
+/* The step text column may shrink below its widest table, so a step with a settings table scrolls inside its
+   table instead of widening the whole page. */
+.nexthop-walk .walk-step{grid-template-columns:2rem 4.2rem minmax(9rem,14rem) minmax(0,1fr)}
+.walk-step > *,.nexthop-walk .walk-text{min-width:0}
+@media (max-width:720px){.nexthop-walk .walk-step{grid-template-columns:2rem minmax(0,1fr)}}
+.nexthop-walk .walk-text > *{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.nexthop-walk .walk-links{display:flex;flex-wrap:wrap;gap:4px}
+.nexthop-walk .portal-chips{display:flex;flex-wrap:wrap;gap:4px;min-width:0;max-width:100%}
+.nexthop-walk .portal-chip{white-space:normal;max-width:100%;overflow-wrap:anywhere}
+/* NextHop > Test message: "Fill it from a real message" is a filled bar, never the panel background, so it reads as
+   something to click (all-360 button rule: clickable things are filled and never match the background). */
+.nh-from-message > summary.nh-from-summary{list-style:none;display:flex;align-items:center;gap:10px;flex-wrap:wrap;cursor:pointer;
+  background:var(--accent-strong);color:var(--accent-ink);border:1px solid var(--accent-strong);border-radius:var(--radius);padding:8px 14px;font-weight:var(--weight-semibold)}
+.nh-from-message > summary.nh-from-summary::-webkit-details-marker{display:none}
+.nh-from-message > summary.nh-from-summary::before{content:"▸";font-size:1.1em}
+.nh-from-message[open] > summary.nh-from-summary::before{content:"▾"}
+.nh-from-message > summary.nh-from-summary::after{content:"Click to open";margin-left:auto;font-size:var(--text-xs);font-weight:var(--weight-regular,400);border:1px solid currentColor;border-radius:10px;padding:0 8px}
+.nh-from-message[open] > summary.nh-from-summary::after{content:"Click to close"}
+.nh-from-message > summary.nh-from-summary:hover{background:var(--accent-hover);border-color:var(--accent-hover)}
+.nh-from-message > summary.nh-from-summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.nh-from-steps{margin:0;padding-left:1.4em;display:grid;gap:4px}
+/* Mail flow lanes colour key: the same chip colours as the objects, so the key matches what is lit. */
+.mp-key{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:6px 18px}
+.mp-key-item{display:flex;align-items:center;gap:8px;font-size:var(--text-sm)}
+.mp-chip.mp-key-swatch{width:28px;min-height:18px;height:18px;padding:0;cursor:default;flex:0 0 auto}
+/* Troubleshoot > DANE and MTA-STS: the sequence diagram. Colours come from the theme tokens, so it works light and dark. */
+.tls-controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:8px 16px;align-items:end}
+.tls-controls select{width:100%}
+.tls-stage{overflow-x:auto;border:1px solid var(--line);border-radius:var(--radius-card);background:var(--surface);padding:4px}
+.tls-diagram{display:block;width:100%;min-width:720px;height:auto;font-family:var(--font-sans)}
+.tls-actor{fill:var(--surface-2);stroke:var(--line-strong);stroke-width:1}
+.tls-actor-title{fill:var(--fg);font-size:var(--text-base);font-weight:600}
+.tls-actor-sub{fill:var(--muted);font-size:var(--text-xs)}
+.tls-lifeline{stroke:var(--line-strong);stroke-width:1;stroke-dasharray:4 4;opacity:.6}
+.tls-step{cursor:pointer}
+.tls-step:focus{outline:none}
+.tls-step:focus-visible .tls-num{stroke:var(--accent);stroke-width:3}
+.tls-line{stroke:var(--fg);stroke-width:1.6;fill:none}
+.tls-head{fill:var(--fg)}
+.tls-head.cur{fill:var(--accent)}
+.tls-label{fill:var(--fg);font-size:var(--text-sm)}
+.tls-num{fill:var(--surface);stroke:var(--line-strong);stroke-width:1.2}
+.tls-num-text{fill:var(--fg);font-size:var(--text-xs);font-weight:600}
+.tls-step.todo{opacity:.35}
+.tls-step.skip{opacity:.4}
+.tls-step.skip .tls-line{stroke-dasharray:5 5}
+.tls-step.cur .tls-line{stroke:var(--accent);stroke-width:3}
+.tls-step.cur .tls-label{fill:var(--accent);font-weight:600}
+.tls-step.cur .tls-num{fill:var(--accent-strong);stroke:var(--accent-strong)}
+.tls-step.cur .tls-num-text{fill:var(--accent-ink)}
+.tls-step:hover .tls-label{text-decoration:underline}
+.tls-detail{border-left:3px solid var(--accent);padding:4px 0 4px 12px}
+.tls-detail h3{margin:0}
+@media (prefers-reduced-motion: no-preference){.tls-step .tls-line,.tls-step .tls-num{transition:stroke .25s,fill .25s,stroke-width .25s}}
+.tls-hit{fill:transparent;pointer-events:all}
+.tls-step:hover .tls-hit{fill:var(--row-hover);fill-opacity:.6}
+.tls-controls label.row{display:flex;flex-wrap:nowrap;align-items:center;gap:8px;align-self:center}
+
+/* Retention and hold policies > Org chart: boxes are NextHop topology boxes (.tg-box), joined by connector lines. */
+.oc-tree{display:flex;flex-direction:column;align-items:center;min-width:max-content;padding:8px 4px 4px}
+.oc-tree > .oc-box{width:280px}
+.oc-v{display:block;width:0;height:20px;border-left:2px solid var(--line-strong)}
+.oc-row{display:flex;gap:12px;margin:0;padding:20px 0 0;list-style:none;position:relative}
+.oc-col{position:relative;display:flex;flex-direction:column;align-items:center;width:190px}
+.oc-col::before{content:"";position:absolute;top:-20px;left:50%;height:20px;border-left:2px solid var(--line-strong)}
+.oc-col::after{content:"";position:absolute;top:-20px;left:-6px;right:-6px;border-top:2px solid var(--line-strong)}
+.oc-col:first-child::after{left:50%}
+.oc-col:last-child::after{right:50%}
+.oc-col:only-child::after{display:none}
+.oc-col > .oc-box{width:100%}
+.oc-stack{margin:0;padding:0;list-style:none;display:grid;gap:0;width:100%}
+.oc-stack > li{display:flex;flex-direction:column;align-items:center}
+.oc-stack > li::before{content:"";display:block;height:16px;border-left:2px solid var(--line-strong)}
+.oc-stack .oc-box{width:100%}
+.oc-top{border-left-color:var(--accent-strong)}
+.oc-item{background:none;border:0;padding:0;font:inherit;color:var(--link,var(--accent));text-align:left;cursor:pointer;text-decoration:underline}
+.oc-item:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.oc-box .tg-title{overflow-wrap:anywhere;white-space:normal}
+.oc-portal-head{width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid var(--line-strong);border-top:3px solid var(--accent-strong);border-radius:var(--radius);background:var(--surface);color:var(--ink,inherit);font-weight:var(--weight-semibold);text-align:center;overflow-wrap:anywhere}
+/* Purview holds most pages: they sit in three columns under its name, joined by one bar. */
+.oc-col.oc-wide{width:auto}
+.oc-subs{position:relative;display:flex;gap:12px;margin:0;padding:16px 0 0;list-style:none}
+.oc-subs::before{content:"";position:absolute;top:0;left:50%;height:16px;border-left:2px solid var(--line-strong)}
+.oc-sub{position:relative;width:200px}
+.oc-sub::after{content:"";position:absolute;top:0;left:-6px;right:-6px;border-top:2px solid var(--line-strong)}
+.oc-sub:first-child::after{left:50%}
+.oc-sub:last-child::after{right:50%}
+.oc-sub:only-child::after{display:none}
+/* Phone width: one column. Subscription, Tenant, then each portal with its pages indented under a left border. No
+   horizontal connectors and no sideways scroll. */
+@media (max-width:720px){
+  .oc-tree{min-width:0;align-items:stretch;padding:4px 0}
+  .oc-tree > .oc-box{width:auto}
+  .oc-v{margin-left:18px}
+  .oc-row{flex-direction:column;gap:12px;padding-top:12px}
+  .oc-col{width:auto;align-items:stretch}
+  .oc-col::before,.oc-col::after{display:none}
+  .oc-stack{margin-left:10px;padding-left:12px;border-left:2px solid var(--line-strong);width:auto}
+  .oc-stack > li{align-items:stretch}
+  .oc-stack > li::before{height:8px;border-left:0}
+  .oc-item{overflow-wrap:anywhere}
+  .oc-subs{flex-direction:column;gap:0;padding-top:0}
+  .oc-sub{width:auto}
+  .oc-subs::before,.oc-sub::after{display:none}
+}
+/* Portal links: every pane's portal buttons sit in their own labelled block at the bottom of the pane (owner rule 2026-12-07). */
+.panel > .pane-portal{order:999;gap:6px;padding-top:10px;border-top:1px solid var(--line)}
+.pane-portal-label{font-weight:600}

@@ -76,11 +76,17 @@ test('mailbox mode serializes a mailbox that carries a dictionary with non-strin
   assert.equal(mailbox.fullError, null);
 });
 
-test('a raw read with non-string dictionary keys is flattened instead of failing the whole call', { skip: !hasPwsh && 'pwsh not installed' }, () => {
+test('Exchange admin audit reads Search-UnifiedAuditLog and returns the old Search-AdminAuditLog shape', { skip: !hasPwsh && 'pwsh not installed' }, () => {
   const out = runMode('adminaudit');
   assert.equal(out.ok, true, JSON.stringify(out));
   const changes = out.commands.find(c => c.name === 'changes');
-  assert.equal(changes.ok, true);
-  assert.deepEqual(changes.value[0].Parameters, ['1=odd key']);
+  assert.equal(changes.ok, true, JSON.stringify(changes));
+  const row = changes.value[0];
+  assert.equal(row.CmdletName, 'Set-Mailbox');
+  assert.equal(row.Caller, 'admin');
+  assert.equal(row.ObjectModified, 'user1');
+  assert.equal(row.Succeeded, true);
+  assert.equal(row.Parameters, 'Identity=user1');
+  assert.match(row.RunDate, /^2026-11-20T10:00:00Z$/);
   assert.equal(out.commands.find(c => c.name === 'config').ok, true);
 });

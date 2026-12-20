@@ -6,7 +6,7 @@ import { pathModel, pathOverlay, pathText, lanesModel, lanesOverlay, lanesText }
 import { portalBlock } from './portal-block.js';
 import { openDetails } from './grid.js';
 
-const TONE_WORD = { ok: 'Passed', info: 'Information', medium: 'Worth a look', high: 'Stopped or changed the message' };
+const TONE_WORD = { ok: 'Checked, no effect', info: 'Acted on it', medium: 'Worth a look (test mode or a warning)', high: 'Stopped or blocked it' };
 const STATE_WORD = { passed: 'Passed', reached: 'Delivered', stopped: 'Stopped here', 'not-reached': 'Not reached' };
 // Message path is hidden for now (2026-11-26): Mail flow lanes shows every object it did, in finer columns, with
 // the route line, and now carries its per-step state too. Set SHOW_MESSAGE_PATH to true to bring the toggle back.
@@ -35,12 +35,12 @@ export function messagePathPanel(ctx, cfg, result) {
     if (!o.synthetic) tags.append(el('span', { class: `mp-pill ${o.on ? 'ok' : 'off'}`, text: o.on ? 'Enabled' : 'Disabled' }));
     if (o.test) tags.append(el('span', { class: 'mp-pill warn', text: 'Test mode: reports, does not enforce' }));
     if (Number.isFinite(o.priority) && o.priority !== 9999) tags.append(el('span', { class: 'mp-pill info', text: `Priority ${o.priority}` }));
-    if (hit) tags.append(el('span', { class: `mp-pill ${hit.tone === 'high' ? 'crit' : hit.tone === 'medium' ? 'warn' : 'info'}`, text: `Acted on this message: ${TONE_WORD[hit.tone] || 'Information'}` }));
+    if (hit) tags.append(el('span', { class: `mp-pill ${hit.tone === 'high' ? 'crit' : hit.tone === 'medium' ? 'warn' : 'info'}`, text: `This message: ${TONE_WORD[hit.tone] || TONE_WORD.info}` }));
     kids.push(tags);
     if (hit) {
-      kids.push(el('h3', { text: 'What it did to this message' }));
+      kids.push(el('h3', { text: hit.tone === 'ok' ? 'How NextHop checked it for this message' : 'What it did to this message' }));
       kids.push(el('ol', { class: 'mp-steps' }, ...hit.steps.map(s => el('li', {}, el('strong', { text: `Step ${s.n}, ${s.component}: ` }), s.text))));
-    } else if (result) kids.push(note('This object did not act on the test message.'));
+    } else if (result) kids.push(note('Not used for this message: NextHop did not check this object for it (another object applied, it is out of scope, or it is turned off).'));
     if (!o.synthetic) {
       kids.push(el('h3', { text: 'Where it is stored, shown and changed' }));
       kids.push(note('The first button, marked Home, is the portal of the service that stores this object. Every portal page shows some of its settings, not all of them. The PowerShell under the buttons returns every setting; the Configuration table below is that read from the export.'));
@@ -58,7 +58,7 @@ export function messagePathPanel(ctx, cfg, result) {
   // tone of what the object did, with its line numbers from "What happens, step by step".
   function chip(o, hit, overlay, where) {
     const cls = ['mp-chip', o.on ? '' : 'off', hit ? `hit ${hit.tone || 'info'}` : overlay ? 'quiet' : ''].filter(Boolean).join(' ');
-    const label = `${o.type}: ${o.name}${o.on ? '' : ' (disabled)'}${o.test ? ' (test mode)' : ''}${hit ? `. Acted on this message at step ${hit.steps.map(x => x.n).join(', ')}` : ''}`;
+    const label = `${o.type}: ${o.name}${o.on ? '' : ' (disabled)'}${o.test ? ' (test mode)' : ''}${hit ? `. ${TONE_WORD[hit.tone] || TONE_WORD.info} at step ${hit.steps.map(x => x.n).join(', ')}` : overlay ? '. Not used for this message' : ''}`;
     const node = el('button', { class: cls, type: 'button', title: label, 'aria-label': label, 'data-kind': o.kind, 'data-key': o.key },
       el('span', { class: 't', text: o.type }),
       el('span', { class: 'n', text: o.name }),
@@ -70,11 +70,24 @@ export function messagePathPanel(ctx, cfg, result) {
     return node;
   }
 
+  // The colour key for lit objects (added 2026-11-29). Blue, green and grey are the main three; yellow and red are
+  // the same chips when a step warns or stops the message.
+  function legend() {
+    const item = (cls, word, what) => el('li', { class: 'mp-key-item' }, el('span', { class: `mp-chip mp-key-swatch ${cls}`, 'aria-hidden': 'true' }), el('span', {}, el('strong', { text: word }), ` ${what}`));
+    return el('ul', { class: 'mp-key', 'aria-label': 'Colour key' },
+      item('hit info', 'Acted on it:', 'changed, tagged, copied or routed the message.'),
+      item('hit ok', 'Checked, no effect:', 'NextHop checked it and it let the message through unchanged.'),
+      item('quiet', 'Not used:', 'not checked for this message (another object applied, out of scope, or off).'),
+      item('hit medium', 'Worth a look:', 'test mode, or a warning.'),
+      item('hit high', 'Stopped or blocked it.', ''));
+  }
+
   function summaryOf(overlay, what) {
     return overlay
       ? el('div', { class: { high: 'not-authorized', medium: 'callout warn', ok: 'callout ok' }[overlay.tone] || 'callout', role: 'status' },
         el('strong', { text: overlay.outcome }),
-        p(`Lit objects acted on the test message; the number is its line in "What happens, step by step" below.${view.mode === 'lanes' ? ' The line joins them in that order.' : ''} Select any object for its settings.`))
+        p(`The number on an object is its line in "What happens, step by step" below.${view.mode === 'lanes' ? ' The line joins them in that order.' : ''} Select any object for its settings. This is a prediction from the configuration: green means NextHop checked the object, not that Exchange logged it.`),
+        legend())
       : p(what, 'muted');
   }
 

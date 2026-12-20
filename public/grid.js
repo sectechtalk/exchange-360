@@ -25,7 +25,8 @@ export function compareValues(a, b) {
   if (typeof a === 'number' && typeof b === 'number') return a - b;
   return collator.compare(String(a), String(b));
 }
-// view = { sort: { col, dir: 'asc'|'desc' } | null, filters: { [col]: text }, search: text }
+// view = { sort: { col, dir: 'asc'|'desc' } | null, filters: { [col]: text }, search: text,
+//   hidden: { [col]: Set of cell texts unticked in that column's checkbox list } }
 // Returns the indexes of the rows to show, in order.
 export function applyView(rows, view = {}) {
   const filters = Object.entries(view.filters || {}).filter(([, v]) => String(v || '').trim());
@@ -33,6 +34,7 @@ export function applyView(rows, view = {}) {
   let out = rows.map((_, i) => i).filter(i => {
     const row = rows[i];
     for (const [col, text] of filters) if (!cellText(row[Number(col)]).toLowerCase().includes(String(text).trim().toLowerCase())) return false;
+    for (const [col, off] of Object.entries(view.hidden || {})) if (off && off.size && off.has(cellText(row[Number(col)]))) return false;
     if (search && !row.some(cell => cellText(cell).toLowerCase().includes(search))) return false;
     return true;
   });
@@ -47,6 +49,13 @@ export function applyView(rows, view = {}) {
     }).map(x => x.i);
   }
   return out;
+}
+
+// The distinct values of one column with how many rows hold each, in A to Z order, for its checkbox list.
+export function columnChoices(rows, col) {
+  const counts = new Map();
+  for (const row of rows) { const v = cellText(row[col]); counts.set(v, (counts.get(v) || 0) + 1); }
+  return [...counts].sort((a, b) => compareValues(a[0], b[0])).map(([value, count]) => ({ value, count }));
 }
 
 // ---- DOM. Only used in the browser.
@@ -91,9 +100,11 @@ let tableCount = 0;
  */
 // rowChildren(i) returns child rows for row i (a Node, or null when it has none). Rows with children get a fold
 // button in the first cell and start folded; opening one shows the children in a full-width row underneath.
-export function dataTable({ columns, rows, onRowClick, rowLabel, rowChildren = null, childLabel = 'items', search = false, searchLabel = 'Search', countLabel = ['item', 'items'], firstIsHeader = true, className = '' }) {
+export function dataTable({ columns, rows, onRowClick, rowLabel, rowChildren = null, childLabel = 'items', search = false, searchLabel = 'Search', countLabel = ['item', 'items'], firstIsHeader = true, className = '', choices = [] }) {
   const id = `grid-${++tableCount}`;
-  const view = { sort: null, filters: {}, search: '' };
+  // choices: column indexes whose menu also has a checkbox list of their values, to show or hide rows.
+  const view = { sort: null, filters: {}, search: '', hidden: {} };
+  const isFiltered = col => Boolean(String(view.filters[col] || '').trim() || view.hidden[col]?.size);
   const unfolded = new Set();
   const childCache = new Map();
   const childrenOf = i => { if (!rowChildren) return null; if (!childCache.has(i)) childCache.set(i, rowChildren(i) || null); return childCache.get(i); };
@@ -126,7 +137,7 @@ export function dataTable({ columns, rows, onRowClick, rowLabel, rowChildren = n
   wrap.append(tableWrap);
 
   clearAll.addEventListener('click', () => {
-    view.sort = null; view.filters = {}; view.search = '';
+    view.sort = null; view.filters = {}; view.search = ''; view.hidden = {};
     if (searchBox) searchBox.value = '';
     closeMenu();
     draw();
@@ -143,8 +154,24 @@ export function dataTable({ columns, rows, onRowClick, rowLabel, rowChildren = n
     const input = h('input', { type: 'search', placeholder: `Search ${label}`, 'aria-label': `Search ${label}`, value: view.filters[col] || '' });
     input.addEventListener('input', () => { view.filters[col] = input.value; draw(); });
     input.addEventListener('keydown', event => { if (event.key === 'Enter') { closeMenu(); button.focus(); } });
-    const clear = h('button', { type: 'button', class: 'btn sm', text: 'Clear this column', disabled: !(view.filters[col] || (view.sort && view.sort.col === col)), onclick: () => { delete view.filters[col]; if (view.sort && view.sort.col === col) view.sort = null; draw(); closeMenu(); button.focus(); } });
-    menu.append(sortBtn('asc', 'Sort A to Z'), sortBtn('desc', 'Sort Z to A'), h('label', { class: 'col-menu-label', text: 'Search this column' }), input, clear);
+    const clear = h('button', { type: 'button', class: 'btn sm', text: 'Clear this column', disabled: !(isFiltered(col) || (view.sort && view.sort.col === col)), onclick: () => { delete view.filters[col]; delete view.hidden[col]; if (view.sort && view.sort.col === col) view.sort = null; draw(); closeMenu(); button.focus(); } });
+    menu.append(sortBtn('asc', 'Sort A to Z'), sortBtn('desc', 'Sort Z to A'), h('label', { class: 'col-menu-label', text: 'Search this column' }), input);
+    if (choices.includes(col)) {
+      const off = view.hidden[col] || (view.hidden[col] = new Set());
+      const list = h('div', { class: 'col-menu-checks', role: 'group', 'aria-label': `Show ${label} values` });
+      const boxes = columnChoices(rows, col).map(({ value, count }) => {
+        const box = h('input', { type: 'checkbox' });
+        box.checked = !off.has(value);
+        box.addEventListener('change', () => { if (box.checked) off.delete(value); else off.add(value); draw(); clear.disabled = !(isFiltered(col) || (view.sort && view.sort.col === col)); });
+        list.append(h('label', { class: 'col-menu-check' }, box, h('span', { text: `${value || '(blank)'} (${count})` })));
+        return { box, value };
+      });
+      const setAll = on => { for (const b of boxes) { b.box.checked = on; if (on) off.delete(b.value); else off.add(b.value); } draw(); clear.disabled = !(isFiltered(col) || (view.sort && view.sort.col === col)); };
+      menu.append(h('label', { class: 'col-menu-label', text: 'Show only' }),
+        h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn sm', text: 'Select all', onclick: () => setAll(true) }), h('button', { type: 'button', class: 'btn sm', text: 'Clear all', onclick: () => setAll(false) })),
+        list);
+    }
+    menu.append(clear);
     document.body.append(menu);
     const r = button.getBoundingClientRect();
     const width = 240;
@@ -190,13 +217,15 @@ export function dataTable({ columns, rows, onRowClick, rowLabel, rowChildren = n
     heads.forEach((head, col) => {
       if (!head) return;
       const sorted = view.sort && view.sort.col === col ? view.sort.dir : null;
-      const filtered = String(view.filters[col] || '').trim();
+      const typed = String(view.filters[col] || '').trim();
+      const unticked = view.hidden[col]?.size || 0;
+      const filtered = typed || unticked;
       head.mark.textContent = `${sorted === 'asc' ? '↑' : sorted === 'desc' ? '↓' : ''}${filtered ? ' ⧩' : ''}`;
       head.th.setAttribute('aria-sort', sorted === 'asc' ? 'ascending' : sorted === 'desc' ? 'descending' : 'none');
       head.button.classList.toggle('active', Boolean(sorted || filtered));
-      head.button.title = `Sort or search ${head.label}${sorted ? `. Sorted ${sorted === 'asc' ? 'A to Z' : 'Z to A'}` : ''}${filtered ? `. Filtered on "${filtered}"` : ''}`;
+      head.button.title = `Sort or search ${head.label}${sorted ? `. Sorted ${sorted === 'asc' ? 'A to Z' : 'Z to A'}` : ''}${typed ? `. Filtered on "${typed}"` : ''}${unticked ? `. ${unticked} value${unticked === 1 ? '' : 's'} hidden` : ''}`;
     });
-    clearAll.disabled = !(view.sort || Object.values(view.filters).some(v => String(v || '').trim()) || String(view.search || '').trim());
+    clearAll.disabled = !(view.sort || Object.values(view.filters).some(v => String(v || '').trim()) || Object.values(view.hidden).some(v => v.size) || String(view.search || '').trim());
   }
   draw();
   return wrap;

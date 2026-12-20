@@ -46,6 +46,10 @@ test('the export covers everything that affects mail flow in either direction', 
     presetEopRules: 'Get-EOPProtectionPolicyRule', presetAtpRules: 'Get-ATPProtectionPolicyRule', tenantAllowBlockSenders: 'Get-TenantAllowBlockListItems -ListType Sender',
     tenantAllowBlockIPs: 'Get-TenantAllowBlockListItems -ListType IP', dkimSigningConfig: 'Get-DkimSigningConfig', transportConfig: 'Get-TransportConfig',
     omeConfiguration: 'Get-OMEConfiguration', irmConfiguration: 'Get-IRMConfiguration',
+    restrictedSenders: 'Get-BlockedSenderAddress', priorityAccounts: 'Get-User -IsVIP -ResultSize Unlimited', sweepRules: 'Get-SweepRule -Mailbox <mailbox>',
+    calendarProcessing: 'Get-CalendarProcessing -Identity <mailbox>', focusedInbox: 'Get-FocusedInbox -Identity <mailbox>',
+    dnssecStatus: 'Get-AcceptedDomain | ForEach-Object { Get-DnssecStatusForVerifiedDomain -DomainName $_.DomainName }',
+    smtpDaneInbound: 'Get-AcceptedDomain | ForEach-Object { Get-SmtpDaneInboundStatus -DomainName $_.DomainName }',
     mailboxUser: 'Get-User -Identity <mailbox>', dlpSensitiveInformationTypes: 'Get-DlpSensitiveInformationType | Select-Object Name, Id, Publisher, Type',
   };
   for (const [name, cmd] of Object.entries(needed)) {
@@ -103,6 +107,11 @@ test('end to end: every section has a status, and failures carry the exact error
   assert.equal(s.caseHoldPolicies.status, 'ok', JSON.stringify(s.caseHoldPolicies.error));
   assert.equal(s.caseHoldPolicies.items[0].CaseId, 'Get-ComplianceCase');
   assert.equal(s.caseHoldRules.status, 'ok', JSON.stringify(s.caseHoldRules.error));
+  // DNSSEC and inbound DANE are read per custom accepted domain, each result named by its domain.
+  assert.equal(s.dnssecStatus.status, 'ok', JSON.stringify(s.dnssecStatus.error));
+  assert.deepEqual(s.dnssecStatus.items.map(i => i.DomainName), ['contoso.com']);
+  assert.deepEqual(s.smtpDaneInbound.items.map(i => i.DomainName), ['contoso.com']);
+  for (const k of ['restrictedSenders', 'priorityAccounts', 'sweepRules', 'calendarProcessing', 'focusedInbox']) assert.equal(s[k].status, 'ok', k);
 });
 
 test('end to end: secrets and binary data never reach the file', { skip: !hasPwsh && 'pwsh is not installed' }, () => {

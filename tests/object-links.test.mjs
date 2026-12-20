@@ -72,7 +72,7 @@ test('recipient lists wait for a search; an empty search lists everything', () =
 test('every object table names its object with objCell, and nothing links to Graph', () => {
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   assert.doesNotMatch(app, /graph-explorer|graphExplorer|exoCell\(/);
-  for (const header of ["['Display name', 'Email address', 'Recipient type']", "['Status', 'Name', 'From', 'To']", "['Name', 'Remote domain']", "['Name', 'Available licenses', 'Assigned licenses', 'Account type']", "['Name', 'Application ID', 'Object ID'"]) {
+  for (const header of ["['Display name', 'Email address', 'Recipient type']", "['Name', 'Status', 'Health', 'From', 'To'", "['Name', 'Remote domain']", "['Name', 'Available licenses', 'Assigned licenses', 'Account type']", "['Name', 'Application ID', 'Object ID'"]) {
     const at = app.indexOf(header);
     assert.ok(at > 0, header);
     assert.match(app.slice(at, at + 400), /objCell\(|xc\('|pickCell\(/, header);
@@ -113,12 +113,23 @@ test('Exchange admin center opens each object\'s own properties flyout by ID', (
   assert.equal(portalLinks('transportRule', { id: ID }).links[0].url, `${eac}/#/transportrules/:/ruleDetails/${ID}/viewinflyoutpanel`);
   assert.equal(portalLinks('userRolePolicy', { id: ID }).links[0].url, `${eac}/#/userroles/:/userroledetails/${ID}`);
   assert.equal(portalLinks('contact', { id: ID, type: 'MailContact' }).links[0].url, `${eac}/#/contacts/:/ContactDetails/mailContact/${ID}`);
-  assert.equal(portalLinks('mailuser', { id: ID, type: 'GuestMailUser' }).links[0].url, `${eac}/#/contacts/:/ContactDetails/guestMailUser/${ID}`);
   assert.equal(portalLinks('mailuser', { id: ID, type: 'MailUser' }).links[0].url, `${eac}/#/contacts/:/ContactDetails/mailUser/${ID}`);
   for (const kind of ['resource', 'mailbox', 'dynamicGroup', 'transportRule', 'userRolePolicy', 'contact']) assert.equal(portalLinks(kind, { id: ID }).links[0].direct, true, kind);
   // Without an ID the same kinds fall back to the list page, never a broken flyout.
   for (const kind of ['resource', 'dynamicGroup', 'transportRule', 'userRolePolicy', 'contact']) assert.ok(portalLinks(kind, {}).links.every(l => !l.direct), kind);
   assert.equal(recipientKind({ source: 'user', type: 'GuestMailUser' }), 'mailuser');
+});
+
+// A guest mail user's flyout URL opens blank when opened fresh (checked live 2026-11-29); only a click in Contacts opens it.
+test('a guest mail user\'s home is Entra and the Exchange admin center link is its Contacts list, never the blank flyout', () => {
+  const out = portalLinks('mailuser', { id: ID, type: 'GuestMailUser' });
+  assert.equal(out.links[0].home, true);
+  assert.match(out.links[0].name, /Entra/);
+  assert.ok(out.links.every(l => !/ContactDetails/.test(l.url)));
+  const eac = out.links.find(l => /Exchange admin center/.test(l.short));
+  assert.equal(eac.direct, false);
+  assert.equal(eac.url, 'https://admin.exchange.microsoft.com/#/contacts');
+  assert.match(out.note, /managed in Entra/);
 });
 
 test('an eDiscovery case opens its own Purview case page with its name', () => {
@@ -129,7 +140,7 @@ test('an eDiscovery case opens its own Purview case page with its name', () => {
 test('every returned object is a link: names fall back to the list page, addresses and members are links too', () => {
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   assert.match(app, /function nameLink\(text, links/);
-  for (const needle of ["objLink(r.SenderAddress, 'address')", "objLink(r.RecipientAddress, 'address')", "cells[1] = objLink(cells[1], spec.kind, obj)", "objLinks(r.members || [], 'address')", "xc('transportRule', x.name, { id: r.Guid })", "xc('userRolePolicy', r.Name, { id: r.Guid })"]) assert.ok(app.includes(needle), needle);
+  for (const needle of ["objLink(r.SenderAddress, 'address')", "objLink(r.RecipientAddress, 'address')", "cells[1] = objLink(cells[1], spec.kind, obj)", "objLinks(list, 'address')", "xc('transportRule', x.name, { id: r.Guid })", "xc('userRolePolicy', r.Name, { id: r.Guid })"]) assert.ok(app.includes(needle), needle);
   const ps = readFileSync(new URL('../server/Invoke-Ex360Command.ps1', import.meta.url), 'utf8');
   assert.match(ps, /Get-TransportRule \| Select-Object Name, @\{n = 'Guid'/);
   assert.match(ps, /Get-RoleAssignmentPolicy \| Select-Object Name, @\{n = 'Guid'/);

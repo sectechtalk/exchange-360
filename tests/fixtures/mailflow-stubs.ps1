@@ -18,7 +18,8 @@ $simple = 'Get-OrganizationConfig', 'Get-RemoteDomain', 'Get-InboundConnector', 
 'Get-CASMailbox', 'Get-MailboxStatistics', 'Get-MailboxPermission', 'Get-RecipientPermission', 'Get-MailboxFolderPermission', 'Get-MailboxAutoReplyConfiguration',
 'Get-MailboxJunkEmailConfiguration', 'Get-DlpCompliancePolicy', 'Get-Label', 'Get-LabelPolicy', 'Get-AutoSensitivityLabelPolicy', 'Get-AutoSensitivityLabelRule',
 'Get-RetentionCompliancePolicy', 'Get-RetentionComplianceRule', 'Get-ComplianceTag', 'Get-ComplianceCase', 'Get-CaseHoldRule',
-'Get-User', 'Get-DlpSensitiveInformationType'
+'Get-User', 'Get-DlpSensitiveInformationType',
+'Get-BlockedSenderAddress', 'Get-SweepRule', 'Get-CalendarProcessing', 'Get-FocusedInbox', 'Get-DnssecStatusForVerifiedDomain', 'Get-SmtpDaneInboundStatus'
 foreach ($n in $simple) {
     $body = "[pscustomobject]@{ Name = '$n item'; Identity = [StubId]::new('$n'); Enabled = `$true; WhenChanged = [datetime]'2026-11-01T10:00:00Z' }"
     Set-Item -Path "function:global:$n" -Value ([scriptblock]::Create($body))

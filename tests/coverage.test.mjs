@@ -97,6 +97,10 @@ test('quarantine reasons and who can release', () => {
   assert.match(explainQuarantine(DEMO_QUARANTINE[1]).release, /asked for release/);
   assert.match(explainQuarantine({ QuarantineTypes: 'HighConfPhish' }).release, /Only an admin/);
   assert.equal(quarantineSummary(DEMO_QUARANTINE).length, 3);
+  // NotReleased contains the word Released: it must not read as released.
+  assert.doesNotMatch(explainQuarantine(DEMO_QUARANTINE[0]).release, /Already released/);
+  assert.match(explainQuarantine({ QuarantineTypes: 'Spam', ReleaseStatus: 'Released' }).release, /Already released/);
+  assert.match(explainQuarantine({ QuarantineTypes: 'Spam', ReleaseStatus: 'Denied' }).release, /denied/);
 });
 
 test('live Purview rows are shaped like the demo so the pages show them', () => {

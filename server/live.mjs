@@ -238,6 +238,7 @@ export function mailboxFromReads(userJson, member, exo, hasExoToken = true) {
     id: user.json.id,
     displayName: user.json.displayName,
     primary: user.json.mail || user.json.userPrincipalName,
+    upn: user.json.userPrincipalName || '',
     type: row.RecipientTypeDetails || 'User',
     kind: 'mailbox',
     typeLabel: recipientType(row.RecipientTypeDetails || 'User').label,

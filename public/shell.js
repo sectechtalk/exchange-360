@@ -25,14 +25,24 @@ export function installShell(doc = document) {
     doc.addEventListener('keydown', e => { if (e.key === 'Escape' && menu.open) { menu.open = false; menu.querySelector('summary').focus(); } });
   }
   const rail = doc.querySelector('[data-rail]');
+  // Page icons: <span data-nav-icon="name"></span> becomes the shared inline SVG.
   for (const el of doc.querySelectorAll('[data-nav-icon]')) {
     const tpl = doc.createElement('template'); tpl.innerHTML = iconSvg(el.dataset.navIcon); el.replaceWith(tpl.content);
   }
+  // Collapsible sections, unless the app wires them itself (data-sections="app", as e-360 does).
   if (rail && rail.dataset.sections !== 'app' && rail.querySelector('.nav-label')) {
     let storage = null; try { storage = doc.defaultView.localStorage; } catch { /* storage blocked */ }
     const app = host?.dataset.app || 'app';
     const sections = installNavSections(rail, storage, `${app.replace(/-/g, '')}/nav/collapsed`, { startCollapsed: rail.dataset.navStart === 'collapsed' });
-    const showCurrent = () => setTimeout(() => sections.expandItem(rail.querySelector('[aria-current="page"]')), 0);
+    // Open the current page's section and groups once per page. The app rewrites aria-current on every title
+    // change, and re-opening then undid a group the person had just folded (2026-11-29, Recipient group).
+    let shown = null;
+    const showCurrent = () => setTimeout(() => {
+      const current = rail.querySelector('[aria-current="page"]');
+      if (!current || current === shown) return;
+      shown = current;
+      sections.expandItem(current);
+    }, 0);
     doc.defaultView.addEventListener('hashchange', showCurrent);
     showCurrent();
     // The app marks the current page after its first read finishes; open that page's section then too.

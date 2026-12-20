@@ -47,8 +47,9 @@ test('demo server renders the shell and the sample analysis', async () => {
     assert.equal(Buffer.from(await pdf.arrayBuffer()).subarray(0, 5).toString('latin1'), '%PDF-');
     const sample = await (await fetch(`${base}/api/sample?id=spoof`)).json();
     assert.equal(sample.analysis.summary.cat, 'SPOOF');
-    const denied = await fetch(`${base}/api/org`, { method: 'PUT' });
+    const denied = await fetch(`${base}/api/org`, { method: 'PUT', headers: { 'x-ex360-request': '1' } });
     assert.equal(denied.status, 405);
+    assert.equal((await fetch(`${base}/api/org`, { method: 'PUT' })).status, 403);
     const font = await fetch(`${base}/fonts/InterVariable.woff2`);
     assert.equal(font.status, 200);
     const script = await fetch(`${base}/lib/analyzer.js`);

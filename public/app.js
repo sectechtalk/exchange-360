@@ -1,4 +1,5 @@
 import { installShell } from './shell.js';
+import { installFavorites } from './favorites.js';
 import { chipClass, chipText } from './portal-block.js';
 import { applyTheme, toggleTheme, initialTheme } from './theme.js';
 import { viewFromHash, writeView, queryFromHash } from './router.js';
@@ -13,26 +14,46 @@ import { featureStatus, normalizeSku } from '/lib/licenses.js';
 import { portalsFor, fillUser, HEALTH_LINKS, HEALTH_SITES } from '/lib/portals.js';
 import { FIRST_MINUTES, PHASES, PATH, SITUATIONS, ASK_THE_TEAM, GLOSSARY, GLOSSARY_CATEGORIES, FEATURE_NEEDS, NEED_KINDS, OR, LEARN, PLAYBOOKS, SIGN_IN_ERRORS, lookupSignInError, ONPREM } from '/lib/content.js';
 import { NDR, lookupNdr } from '/lib/ndr.js';
-import { dlpForMailbox, retentionForMailbox, holdsForMailbox, caForMailbox, alertsForMailbox } from '/lib/compliance.js';
+import { buildLockouts, accountKeys, quarantineRowsFor, buildMailClients, buildEmailApps, lockoutHeadline, responsibleHeadline, STATUS_WORDS, EMAIL_APP_PERIODS, USAGE_COLUMNS, FLAG_WORDS, appName } from '/lib/lockouts.js';
+import { dlpForMailbox, retentionForMailbox, holdsForMailbox, caForMailbox, alertsForMailbox, incidentsForMailbox } from '/lib/compliance.js';
 import { HOPS, hopForPermission, loginPath, remainingHops, connectAllPath } from '/lib/hops.js';
 import { reviewTenant, SEVERITY_LABEL } from '/lib/review.js';
+import { roleGroupType, BUILTIN_READ_ON } from '/lib/purview-role-groups.js';
 import { bookingWords, matchesRecipient } from '/lib/recipients.js';
 import { walkText } from '/lib/walkthrough.js';
+import { staleSignIn } from '/lib/session-guard.js';
 import { explainStatus, traceVerdict, traceOutcome, detailMismatch, signedOutTrace, traceWalkthroughSteps, traceCommand, detailCommand, relatedCommand, eventTimeline, messageFacts, rulesHit, parseSpam, formatUtc, toTime } from '/lib/trace.js';
 import { explainQuarantine, quarantineSummary } from '/lib/quarantine.js';
-import { settingsWords } from '/lib/report.js';
+import { hiddenSettings, connectorWarnings, rulesForConnector, trafficByConnector, auditForConnector, healthRows, certDays, connectorCommands, smartHostsOf, TRAFFIC_DAYS } from '/lib/connectors.js';
+import { QUEUE_RANGES, QUEUE_DETAIL_LIMIT, queueOutcome, queueRows, queueByConnector, summarizeDefers, mxHealth, queueDetailCommand } from '/lib/queue.js';
 import { authPolicyWords } from '/lib/auth-policy.js';
 import { CHANGE_RIGHTS, rightsVerdict } from '/lib/change-rights.js';
 import { panePortal } from '/lib/pane-portals.js';
+import { GROUP_AUTHORITY_HEADERS, groupAuthorityRows, GROUP_AUTHORITY_PLAIN, PIM_RULE, GROUP_AUTHORITY_LIVE, GROUP_AUTHORITY_UNCONFIRMED, GROUP_AUTHORITY_LEARN, CHECKED_ON } from '/lib/group-authority.js';
 import { busy, flash, leaving, installPressFeedback } from './busy.js';
+import { renderMemberships, renderMatrix, renderWizard, renderPowerShell } from './group-membership-page.js';
+import { renderPimExchange, renderPimMatrix } from './pim-exchange-page.js';
+import { renderThreatPage, THREAT_PAGE_IDS } from './threat-pages.js';
 import { dataTable, openDetails } from './grid.js';
-import { pageApplies, reportApplies, recipientType, KIND_WORDS } from '/lib/recipient-types.js';
+import { pageApplies, everyPlaceApplies, reportApplies, recipientType, KIND_WORDS } from '/lib/recipient-types.js';
 import { userRoleWords, entraExchangeRoles, splitAssignments, assignmentScope, names } from '/lib/roles.js';
-import { portalLinks, linkTitle, recipientKind as linkKindFor } from '/lib/object-links.js';
+import { portalLinks, linkTitle, recipientKind as linkKindFor, setTenantHint, setTenantId, withTenant } from '/lib/object-links.js';
 import { RULE_COLUMNS, ruleListRow, describeRule, ruleSettings, ruleWarnings } from '/lib/rules-view.js';
-import { renderNextHop } from './nexthop-page.js';
+import { renderNextHop, queueTraceCompare } from './nexthop-page.js';
+import { renderDlpBacktest } from './dlp-backtest-page.js';
+import { renderDlpLiveTest } from './dlp-livetest-page.js';
+import { renderRuleTest } from './rule-test-page.js';
+import { renderHolds } from './holds-page.js';
+import { renderQuotas, renderQuotaRuns } from './quotas-page.js';
+import { renderRetentionMap } from './retention-map-page.js';
 import { renderSnapshots } from './snapshots-page.js';
+import { renderOutlook } from './outlook-page.js';
+import { renderLegacy, renderDefenderOps, renderDmarc, renderPlanChange, renderHybrid, dkimPanes, migrationPanes, historyPanes } from './ops-pages.js';
+import { renderSenderCheck } from '/sender-check-page.js';
+import { renderTlsFlow } from '/tls-flow-page.js';
 
+// Trace a message time ranges. Over 10 days, Ex360 reads 10-day windows (one Get-MessageTraceV2 call each).
+const TRACE_DAY_CHOICES = [['1', 'Last 24 hours'], ['2', 'Last 2 days'], ['7', 'Last 7 days'], ['10', 'Last 10 days'], ['30', 'Last 30 days (3 searches)'], ['60', 'Last 60 days (6 searches)'], ['90', 'Last 90 days (9 searches)']];
 const $ = id => document.getElementById(id);
 const pageEl = $('page');
 // Safety net for the collapsed-by-default rule: any pane that reaches the page without passing
@@ -159,13 +180,24 @@ function foldPane(section) {
   set(!openPanes()[key]);
   return section;
 }
-// Every pane links to the portal page for what it shows, right under its heading (lib/pane-portals.js).
-// Skipped: the loading panel, metric tiles, the "Where this is changed" block, and panes that already
-// carry their own portal button.
+// Every pane links to the portal page for what it shows (lib/pane-portals.js), in its own "Portal links:" block at the
+// BOTTOM of the pane (owner rule, 2026-12-07: "Put the links to all the portals at the bottom of that section, and not
+// right below the heading of the section. Do this for EVERY PAGE in ex360." ... "Give the links to the portals their own
+// sub section within the section and give that section a label title 'Portal links:'"). CSS order keeps the block last
+// even when a pane fills in later. Skipped: the loading panel, metric tiles, the "Where this is changed" block, and panes
+// that already carry their own portal button.
+function portalLinksBlock(links) {
+  const [main, ...more] = links;
+  return el('div', { class: 'pane-portal stack' },
+    el('div', { class: 'pane-portal-label', text: 'Portal links:' }),
+    el('div', { class: 'row' },
+      el('a', { class: 'btn primary sm', href: main.url, target: '_blank', rel: 'noopener noreferrer', text: `Open in portal: ${main.name}` }),
+      ...more.map(l => el('a', { class: 'btn sm', href: l.url, target: '_blank', rel: 'noopener noreferrer', text: l.name }))));
+}
 function paneWithPortal(node, portalId) {
   const item = portalId && portalsFor(portalId);
   const main = item?.links?.[0];
-  if (main) node.querySelector(':scope > h2')?.after(el('div', { class: 'row pane-portal' }, el('a', { class: 'btn primary sm', href: main.url, target: '_blank', rel: 'noopener noreferrer', text: `Open in portal: ${main.name}` })));
+  if (main) node.append(portalLinksBlock([main]));
   return main ? node : addPanePortal(node);
 }
 function addPanePortal(node) {
@@ -175,12 +207,7 @@ function addPanePortal(node) {
   const heading = node.querySelector(':scope > h2, :scope > h3, :scope > .spread > h2');
   const item = portalsFor(panePortal(currentView(), heading?.textContent || '', recipientKind()));
   if (!item?.links?.length) return node;
-  const [main, ...more] = item.links;
-  const bar = el('div', { class: 'row pane-portal' },
-    el('a', { class: 'btn primary sm', href: main.url, target: '_blank', rel: 'noopener noreferrer', text: `Open in portal: ${main.name}` }),
-    ...more.map(l => el('a', { class: 'btn sm', href: l.url, target: '_blank', rel: 'noopener noreferrer', text: l.name })));
-  const anchor = heading?.parentElement === node ? heading : heading?.parentElement?.parentElement === node ? heading.parentElement : null;
-  if (anchor) anchor.after(bar); else node.prepend(bar);
+  node.append(portalLinksBlock(item.links));
   return node;
 }
 const h2 = text => el('h2', { text });
@@ -231,6 +258,8 @@ function renderConnections() {
     ['exchange', 'Exchange', connections.exchange, HOPS.exchange.unlocks],
     ['purview', 'Purview Graph', connections.purview, HOPS.purview.unlocks],
     ['compliance', 'Compliance PowerShell', connections.compliance, HOPS.compliance.unlocks],
+    // Not in Connect everything: it needs admin consent once (see lib/hops.js).
+    ['devices', 'Device reads', connections.devices, HOPS.devices.unlocks],
   ];
   for (const [resource, label, on] of rows) {
     const item = el('span', { class: 'connection' });
@@ -272,7 +301,7 @@ function portals(id, powershell = '') {
   if (!item) return el('p', { text: '' });
   const list = el('ul', { class: 'portal-list' });
   item.links.forEach((link, i) => list.append(el('li', {}, el('a', { href: link.url, target: '_blank', rel: 'noopener noreferrer', text: `${i === 0 ? 'Open' : 'Also'}: ${link.name}` }))));
-  const command = powershell || fillUser(item.powershell, currentView().startsWith('mb-') ? mb()?.primary : '');
+  const command = powershell || (currentView().startsWith('mb-') ? fillUser(item.powershell, mb()?.primary, mb()?.upn) : item.powershell);
   const view = currentView();
   const role = CHANGE_RIGHTS[view] ? rightsLine(view) : p('Ex360 only reads. The portal checks your role before it lets you change anything.');
   // Collapsed until opened, on every page: the heading stays visible and a click shows the rest.
@@ -298,9 +327,25 @@ function rightsLine(view) {
 // recipients) are kept for the whole visit, so going back to a page shows it at once.
 const STALE = Symbol('stale render');
 let renderSeq = 0;
+// Owner report, 2026-11-30: right after a rebuild, Recipient search said "No recipient matched" for the owner's own name while the
+// page still showed LIVE. The restart had dropped the in-memory sign-in, so the server answered from the Contoso sample
+// (source: demo) and the sample has no such person. A page that believes it is signed in never shows sample data: the answer
+// becomes a plain "Signed out" error and the left pane, the badge and the Sign in button update at once.
+let signOutNoticed = false;
+function noticeSignedOut() {
+  if (signOutNoticed) return;
+  signOutNoticed = true;
+  state.session = { ...state.session, signedIn: false };
+  const badge = $('mode-badge');
+  if (badge) badge.textContent = 'SIGNED OUT';
+  forgetReads();
+  fetch('/api/session', { headers: { accept: 'application/json' } }).then(r => r.json()).then(fresh => { state.session = fresh; }).catch(() => {}).finally(() => { renderConnections(); signOutNoticed = false; });
+}
 async function rawGet(path) {
   const res = await fetch(path, { headers: { accept: 'application/json' } });
-  return res.json();
+  const data = await res.json();
+  if (staleSignIn(path, data, { signedIn: state.session?.signedIn, demo: state.demo })) { noticeSignedOut(); return signedOutTrace(); }
+  return data;
 }
 async function stillCurrent(promise) {
   const seq = renderSeq;
@@ -316,7 +361,7 @@ function shared(path) {
 }
 function forgetReads() {
   sharedReads.clear();
-  Object.assign(state, { org: null, box: null, boxError: null, trace: null, signins: null, compliance: null, report: null, recipients: null });
+  Object.assign(state, { connectorsInfo: null, queueResult: null, org: null, box: null, boxError: null, trace: null, signins: null, compliance: null, report: null, recipients: null });
 }
 function loadingPanel(id) {
   const page = PAGES.find(item => item.id === id);
@@ -326,8 +371,10 @@ function demoQuery() { return state.demo ? '?demo=1' : ''; }
 // For a URL that already has a ? query. demoQuery() there made "?q=mark?demo=1", so demo searches never matched.
 function demoAnd() { return state.demo ? '&demo=1' : ''; }
 
+let favorites = null;
 function setTitle(id) {
   const page = PAGES.find(item => item.id === id);
+  favorites?.setCurrent(id);
   $('page-title').textContent = page?.title || 'Exchange 360';
   $('page-intro').textContent = page?.blurb || '';
   for (const link of document.querySelectorAll('#navigation a[data-view]')) {
@@ -362,6 +409,7 @@ function setupRow(item) {
     card.append(fix);
   }
   if (item.action) card.append(el('a', { class: item.fix?.link ? 'btn' : 'btn primary', href: item.action.href, text: item.action.label }));
+  if (item.action2) card.append(el('a', { class: 'btn', href: item.action2.href, text: item.action2.label }));
   if (item.detail) {
     const details = el('details');
     details.append(el('summary', { text: 'Details' }), el('pre', { text: item.detail }));
@@ -677,6 +725,7 @@ function renderDomains() {
     root.append(panel(h2('DKIM signing in Exchange Online'), showInto(rowsOrDenied('dkim'), ['Name', 'Toggle', 'Status'], d => [objCell(d.Domain, 'domain', { name: d.Domain }), d.Enabled ? 'Enabled' : 'Disabled', d.Status || '']), portalDetails(['dkim'])));
     root.append(panel(h2('Remote domains'), p('Settings for mail sent to other organizations: automatic replies, auto-forwarding and formats. The Default (*) entry covers every domain not listed.'), remoteDomainTable(rowsOrDenied('remote'))));
   } else showRows(root, state.org?.remoteDomains, ['Name', 'Remote domain'], r => [xc('remoteDomain', r.name), r.domain], 'No remote domains.', undefined, 'Remote domains');
+  root.append(...dkimPanes(opsCtx()));
   root.append(portals('accepted-domains'), portals('remote-domains'), portals('spf-dmarc'), portals('dkim'));
   pageEl.replaceChildren(root);
 }
@@ -699,37 +748,312 @@ function showInto(value, headers, mapRow, empty, details) {
 // Connectors: the same list as Exchange admin center > Mail flow > Connectors (Status, Name, From, To).
 // Selecting a connector opens every setting Ex360 read for it.
 const CONNECTOR_SIDE = { Partner: 'Partner organization', OnPremises: "Your organization's email server" };
-function connectorDetails(c, direction) {
+function connectorPortalRows(c, direction) {
   const rows = direction === 'inbound'
     ? [['Direction', 'Inbound'], ['Type', c.ConnectorType], ['Status', c.Enabled === false ? 'Off' : 'On'], ['Sender domains', (Array.isArray(c.SenderDomains) ? c.SenderDomains : [c.SenderDomains]).filter(Boolean).map(d => String(d).replace(/^smtp:/i, '').replace(/;\d+$/, '')).join(', ') || DASH], ['Sender IP addresses', joined(c.SenderIPAddresses) || DASH], ['Require TLS', yn(c.RequireTls)], ['Reject mail not sent from this certificate or IP', c.RestrictDomainsToCertificate ? `Certificate ${c.TlsSenderCertificateName || ''}` : c.RestrictDomainsToIPAddresses ? 'IP addresses' : 'No'], ['Enhanced filtering', c.EFSkipLastIP ? 'Skip last IP' : joined(c.EFSkipIPs) || 'Off'], ['Created by', c.ConnectorSource || DASH], ['Comment', c.Comment || '']]
     : [['Direction', 'Outbound'], ['Type', c.ConnectorType], ['Status', c.Enabled === false ? 'Off' : 'On'], ['Recipient domains', c.AllAcceptedDomains ? 'All accepted domains' : joined(c.RecipientDomains) || '*'], ['Route', c.UseMXRecord ? 'MX record of the recipient domain' : `Smart hosts: ${joined(c.SmartHosts)}`], ['TLS', c.TlsSettings || 'Opportunistic'], ['TLS domain', c.TlsDomain || DASH], ['Only used by mail flow rules', yn(c.IsTransportRuleScoped)], ['Created by', c.ConnectorSource || DASH], ['Comment', c.Comment || '']];
+  return rows;
+}
+// Connector flyout: the settings the Exchange admin center shows, then what only PowerShell and other reads add.
+function connectorDetails(c0, direction) {
   const eac = portalsFor('connectors')?.links?.[0];
-  openDetails(c.Name, table(['Setting', 'Value'], rows), eac ? el('a', { class: 'btn primary', href: eac.url, target: '_blank', rel: 'noopener noreferrer', text: 'Edit this connector in the Exchange admin center' }) : null);
+  const e = connectorEnrichment();
+  const full = (direction === 'inbound' ? e.inbound : e.outbound).find(x => x?.Name === c0.Name);
+  const c = { ...c0, ...(full || {}) };
+  const body = el('div', { class: 'stack' });
+  const rules = direction === 'outbound' ? rulesForConnector(c.Name, rowsOrDenied('rules')) : [];
+  const warnings = connectorWarnings(c, direction, { rules, mxNotExo: mxNotExo() });
+  const traffic = e.traffic ? e.traffic[`${direction}:${c.Name}`] : null;
+  const changes = auditForConnector(c.Name, e.audit);
+  const queued = queueCountFor(c.Name);
+  const hosts = direction === 'outbound' ? smartHostsOf([c]) : [];
+  const hostBox = el('div', { class: 'stack' });
+  body.append(
+    warnings.length ? el('div', { class: 'callout warn' }, el('ul', { class: 'plain' }, ...warnings.map(t => el('li', { text: t })))) : '',
+    el('h3', { text: 'Settings the Exchange admin center shows' }), table(['Setting', 'Value'], connectorPortalRows(c, direction)),
+    el('h3', { text: 'Also in PowerShell (not shown in the portal)' }),
+    e.state === 'ready' && full ? table(['Setting', 'Value'], hiddenSettings(c, direction).map(([k, v]) => [k, /^\d{4}-\d{2}-\d{2}T[\d:]+Z$/.test(String(v)) ? localTime(v) : v])) : note(e.state === 'error' ? `Not read: ${e.message}` : e.state === 'loading' ? 'Reading Get-InboundConnector and Get-OutboundConnector…' : 'Not read yet.'),
+    direction === 'outbound' ? el('h3', { text: 'Mail flow rules that route to this connector' }) : '',
+    direction === 'outbound' ? (rules.length ? table(['Name', 'State', 'Priority'], rules.map(r => [xc('transportRule', r.Name, { guid: r.Guid }), r.State || DASH, String(r.Priority ?? DASH)])) : note(c.IsTransportRuleScoped ? 'None. This connector is used only by rules, so no mail uses it.' : 'None. Mail reaches it by recipient domain, not by a rule.')) : '',
+    hosts.length ? el('h3', { text: 'Smart host health' }) : '', hosts.length ? hostBox : '',
+    el('h3', { text: `Traffic, last ${TRAFFIC_DAYS} days (Predicted)` }),
+    traffic ? table(['Messages', 'Delivered', 'Failed', 'Pending', 'Other'], [[String(traffic.total), String(traffic.delivered), String(traffic.failed), String(traffic.pending), String(traffic.other)]]) : note(e.state === 'ready' ? `No messages in the last ${TRAFFIC_DAYS} days matched this connector.` : 'Not read yet.'),
+    note('Message trace does not record which connector carried a message, so Ex360 matches messages to this connector by its domains and IP addresses. Trace has no TLS version either: the TLS split per connector is in the Exchange admin center\'s Inbound messages and Outbound messages reports (Reports > Mail flow), which have no PowerShell read.'),
+    el('h3', { text: 'Changes (admin audit log, last 90 days)' }),
+    changes.length ? table(['Date', 'Who', 'What', 'Parameters'], changes.map(a => [timeCell(a.RunDate), a.Caller || DASH, `${a.CmdletName}${a.Succeeded === false ? ' (failed)' : ''}`, a.Parameters || DASH])) : note(e.state === 'ready' ? (e.auditError ? `Not read: ${e.auditError}` : `No changes in 90 days. Created ${c.WhenCreated || 'at an unknown date'}, last changed ${c.WhenChanged || 'at an unknown date'}.`) : 'Not read yet.'),
+    el('h3', { text: 'Queued now' }),
+    p(queued == null ? 'The queue read on this page has not finished.' : `${queued} queued message${queued === 1 ? '' : 's'} predicted for this connector (see Queued messages by connector).`),
+    eac ? el('a', { class: 'btn primary', href: eac.url, target: '_blank', rel: 'noopener noreferrer', text: 'Edit this connector in the Exchange admin center' }) : '',
+    el('h3', { text: 'The PowerShell behind this flyout' }),
+    el('pre', { class: 'report-pre', text: [`Get-${direction === 'inbound' ? 'Inbound' : 'Outbound'}Connector -Identity '${String(c.Name).replace(/'/g, "''")}' | Format-List *`, ...connectorCommands().slice(2)].join('\n\n') }));
+  openDetails(c.Name, body);
+  if (hosts.length) {
+    const again = el('button', { class: 'btn', type: 'button', text: 'Check smart host again' });
+    const out = el('div', { class: 'stack' });
+    hostBox.append(note('Ex360 looks the smart host up in public DNS, then connects on port 25 and sends EHLO, STARTTLS and QUIT to read its certificate. No message is sent.'), again, out);
+    const run = () => busy(again, 'Checking smart host…', async () => {
+      out.replaceChildren(note(`Checking ${hosts.join(', ')}…`));
+      const results = await Promise.all(hosts.map(h => safeGet(`/api/smarthost?host=${encodeURIComponent(h)}${state.demo ? '&demo=1' : ''}`)));
+      out.replaceChildren(table(['Smart host', 'DNS (A records)', 'TLS', 'Certificate issuer', 'Certificate name', 'Expires'], results.map((r, i) => {
+        const t = r?.tls || {};
+        const days = certDays(t.validTo);
+        const exp = t.validTo ? `${localTime(t.validTo)}${days == null ? '' : days < 0 ? ` (expired ${-days} days ago)` : ` (${days} days)`}` : DASH;
+        return [hosts[i], r?.ok === false ? `Not checked: ${r.message}` : (r?.dns?.addresses || []).join(', ') || `No address${r?.dns?.error ? `: ${r.dns.error}` : ''}`,
+          t.ok === false ? `Could not connect: ${t.message}` : t.tls ? `${t.protocol || 'TLS'}${t.authorized ? ', certificate trusted' : `, not trusted${t.authorizationError ? ` (${t.authorizationError})` : ''}`}` : (t.message || DASH),
+          t.issuer || DASH, [t.subject, ...(t.names || []).filter(n => n !== t.subject)].filter(Boolean).join(', ') || DASH,
+          { show: days != null && days < 30 ? el('span', { class: `report-tag ${days < 0 ? 'high' : 'medium'}`, text: exp }) : exp, text: exp, sort: days ?? 0 }];
+      })), c.TlsDomain ? note(`This connector requires the certificate to match ${c.TlsDomain} (TlsDomain).`) : '');
+    }).catch(error => { if (error !== STALE) throw error; });
+    again.addEventListener('click', run);
+    run();
+  }
+}
+// Enrichment read once per page visit: /api/connectors (Get-*Connector, Search-UnifiedAuditLog, 7 days of trace).
+function connectorEnrichment() {
+  const e = state.connectorsInfo;
+  if (!e) return { state: 'none', inbound: [], outbound: [], audit: [], traffic: null };
+  return e;
+}
+function mxNotExo() {
+  return mxHealth(Array.isArray(state.org?.domains) ? state.org.domains : []).filter(r => r.status === 'Not Exchange Online').map(r => r.domain);
+}
+function queueCountFor(name) {
+  const data = state.queueResult?.data;
+  const result = data ? queueOutcome(data) : null;
+  if (!result || result.kind === 'error' || result.kind === 'denied') return null;
+  const outbound = connectorEnrichment().outbound.length ? connectorEnrichment().outbound : (Array.isArray(rowsOrDenied('outbound')) ? rowsOrDenied('outbound') : []);
+  const rows = queueRows(result.rows, result.details, outbound, Array.isArray(rowsOrDenied('accepted')) ? rowsOrDenied('accepted') : []);
+  return rows.filter(r => r.connector === name).length;
+}
+function loadConnectorEnrichment(onDone) {
+  if (state.connectorsInfo && state.connectorsInfo.state !== 'error') { onDone(); return Promise.resolve(); }
+  state.connectorsInfo = { state: 'loading', inbound: [], outbound: [], audit: [], traffic: null };
+  return safeGet(`/api/connectors${state.demo ? '?demo=1' : ''}`).then(data => {
+    const cmd = name => (data?.commands || []).find(x => x && x.name === name);
+    const ok = name => (cmd(name)?.ok && Array.isArray(cmd(name).value) ? cmd(name).value : []);
+    const blocked = denied(data) || (data?.ok === false && !data?.commands ? data : null);
+    if (blocked) { state.connectorsInfo = { state: 'error', message: blocked.message || 'Not read.', denied: denied(data), inbound: [], outbound: [], audit: [], traffic: null, data }; onDone(); return; }
+    const inbound = ok('inbound');
+    const outbound = ok('outbound');
+    const accepted = Array.isArray(rowsOrDenied('accepted')) ? rowsOrDenied('accepted') : [];
+    const trafficCmd = cmd('traffic');
+    state.connectorsInfo = {
+      state: 'ready', data, inbound, outbound, audit: ok('audit'),
+      auditError: cmd('audit')?.ok === false ? cmd('audit').error : '',
+      connectorError: [cmd('inbound'), cmd('outbound')].filter(x => x?.ok === false).map(x => x.error).join(' '),
+      traffic: trafficCmd?.ok ? trafficByConnector(trafficCmd.value || [], inbound, outbound, accepted) : null,
+      trafficError: trafficCmd?.ok === false ? trafficCmd.error : '',
+      traceRows: trafficCmd?.ok ? (trafficCmd.value || []).length : 0,
+    };
+    onDone();
+  }).catch(error => { if (error !== STALE) throw error; });
+}
+// Connector health: the Exchange admin center's connector list (Name, Status, From, To) folded together with
+// the facts the portal list leaves out (owner rule, 2026-11-29: Name, Status, Health, From, To, then the rest;
+// From and To already say which way the connector goes, so there is no Direction column). The list draws at
+// once from the organization read; the enrichment columns fill in when /api/connectors answers.
+function connectorHealthPane() {
+  const out = el('div', { class: 'stack' }, note('Reading connectors…'));
+  const ran = el('div', { class: 'stack' });
+  const again = el('button', { class: 'btn primary', type: 'button', text: 'Read connector health again' });
+  const eac = portalsFor('connectors')?.links?.[0];
+  const draw = () => {
+    const e = connectorEnrichment();
+    const cmds = (e.data?.query?.commands || connectorCommands()).join('\n\n');
+    const copy = el('button', { class: 'btn sm', type: 'button', text: 'Copy PowerShell' });
+    copy.addEventListener('click', async () => { try { await navigator.clipboard.writeText(cmds); flash(copy, 'Copied'); } catch { flash(copy, 'Copy failed'); } });
+    ran.replaceChildren(el('div', { class: 'spread' }, el('h3', { text: 'The PowerShell Ex360 ran for connector health' }), copy), e.data?.source === 'demo' ? note('Demo data (fictional Contoso), not your tenant.') : e.data?.query?.account ? note(`Run as ${e.data.query.account}.`) : '', el('pre', { class: 'report-pre', text: cmds }));
+    const ready = e.state === 'ready' && (e.inbound.length || e.outbound.length || !e.connectorError);
+    const orgIn = rowsOrDenied('inbound');
+    const orgOut = rowsOrDenied('outbound');
+    const blocks = [orgIn, orgOut].filter(x => denied(x));
+    const inbound = ready ? e.inbound : (Array.isArray(orgIn) ? orgIn : []);
+    const outbound = ready ? e.outbound : (Array.isArray(orgOut) ? orgOut : []);
+    const queue = {};
+    for (const c of [...inbound, ...outbound]) { const n = queueCountFor(c.Name); if (n) queue[c.Name] = n; }
+    const rows = healthRows({ inbound, outbound, rules: rowsOrDenied('rules'), audit: ready ? e.audit : [], traffic: ready ? (e.traffic || {}) : {}, queue, ctx: { mxNotExo: mxNotExo() } });
+    const status = e.state === 'error' ? callout(e.denied || { label: 'Connector health was not read', message: e.message, authorized: true }) : '';
+    if (!rows.length) {
+      out.replaceChildren(...blocks.map(callout), status, note(e.state === 'loading' || e.state === 'none' ? 'Reading connectors…' : e.connectorError ? `Connectors were not read: ${e.connectorError}` : 'No connectors in this tenant.'));
+      return;
+    }
+    const pending = e.state === 'loading' || e.state === 'none' ? 'Reading…' : 'Not read';
+    const enriched = (cell, fallback = pending) => (ready ? cell : fallback);
+    const health = r => (r.warnings.length ? { show: el('span', { class: 'report-tag medium', text: `${r.warnings.length} to check` }), text: r.warnings.join(' '), sort: r.warnings.length } : { show: el('span', { class: 'report-tag ok', text: 'OK' }), text: 'OK', sort: 0 });
+    const t = r => (r.traffic ? { show: `${r.traffic.total} (${r.traffic.failed} failed)`, text: `${r.traffic.total} (${r.traffic.failed} failed)`, sort: r.traffic.total } : { show: '0', text: '0', sort: 0 });
+    const side = r => CONNECTOR_SIDE[r.c.ConnectorType] || r.c.ConnectorType || DASH;
+    out.replaceChildren(...blocks.map(callout), status,
+      table(['Name', 'Status', 'Health', 'From', 'To', 'TLS', 'Smart host or sender IPs', 'Validated', 'Rules routing here', `Messages, ${TRAFFIC_DAYS} days (Predicted)`, 'Queued now', 'Last changed'], rows.map(r => [
+        xc('connector', r.name), r.c.Enabled === false ? 'Off' : 'On', health(r),
+        r.dir === 'inbound' ? side(r) : 'Office 365', r.dir === 'inbound' ? 'Office 365' : side(r),
+        r.tls, r.route,
+        r.dir === 'outbound' ? enriched(`${r.validated}${r.lastValidated ? `, ${localTime(r.lastValidated)}` : ''}`) : 'Not applicable',
+        r.dir === 'outbound' ? (r.rules.map(x => x.Name).join(', ') || 'None') : 'Not applicable',
+        enriched(t(r)), String(r.queued),
+        enriched(r.lastChanged ? (r.changes[0] ? `${localTime(r.changes[0].RunDate)} by ${r.changes[0].Caller || 'unknown'}` : localTime(r.lastChanged)) : DASH)]), {
+        onRowClick: i => connectorDetails(rows[i].c, rows[i].dir), rowLabel: i => `Open details for ${rows[i].name}`, search: true, searchLabel: 'Search connectors', countLabel: ['connector', 'connectors'] }),
+      ready && e.trafficError ? note(`Traffic was not read: ${e.trafficError}`) : ready && e.traceRows >= 5000 ? note('Message trace stopped at 5,000 messages, so traffic counts are partial.') : '',
+      ready && e.auditError ? note(`The admin audit log was not read: ${e.auditError}`) : '',
+      note('Name, Status, From and To are the Exchange admin center\'s connector list. Health lists what to check: Enhanced Filtering off behind a gateway, TLS not required, outbound not validated, a rule-only connector no rule uses. "Predicted" traffic is matched by domain and IP because message trace does not record the connector. Select a connector for every setting, smart host DNS and certificate, rules and changes.'));
+  };
+  const reload = () => busy(again, 'Reading…', () => { state.connectorsInfo = null; draw(); return loadConnectorEnrichment(draw); }).catch(error => { if (error !== STALE) throw error; });
+  again.addEventListener('click', reload);
+  draw();
+  loadConnectorEnrichment(draw);
+  return panel(el('div', { class: 'spread' }, h2('Connector health'), eac ? el('a', { class: 'btn primary', href: eac.url, target: '_blank', rel: 'noopener noreferrer', text: 'Open Mail flow > Connectors in the Exchange admin center' }) : ''), again, out, ran);
 }
 function renderConnectors() {
   const root = el('div', { class: 'stack' });
-  const inbound = rowsOrDenied('inbound');
   const outbound = rowsOrDenied('outbound');
-  const eac = portalsFor('connectors')?.links?.[0];
-  const head = panel(el('div', { class: 'spread' }, h2('Connectors'), eac ? el('a', { class: 'btn primary', href: eac.url, target: '_blank', rel: 'noopener noreferrer', text: 'Open Mail flow > Connectors in the Exchange admin center' }) : null),
-    p('The same list as the Exchange admin center. Select a connector to see its TLS, domains and smart hosts.', 'muted'));
-  root.append(head);
-  if (inbound || outbound) {
-    for (const block of [inbound, outbound]) if (denied(block)) head.append(callout(block));
-    const all = [
-      ...(Array.isArray(inbound) ? inbound.map(c => ({ c, dir: 'inbound', from: CONNECTOR_SIDE[c.ConnectorType] || c.ConnectorType, to: 'Office 365' })) : []),
-      ...(Array.isArray(outbound) ? outbound.map(c => ({ c, dir: 'outbound', from: 'Office 365', to: CONNECTOR_SIDE[c.ConnectorType] || c.ConnectorType })) : []),
-    ];
-    head.append(table(['Status', 'Name', 'From', 'To'], all.map(x => [x.c.Enabled === false ? 'Off' : 'On', xc('connector', x.c.Name), x.from, x.to]), { onRowClick: i => connectorDetails(all[i].c, all[i].dir), search: true, searchLabel: 'Search connectors', firstIsHeader: false }));
-  } else {
-    showRows(head, state.org?.connectors, ['Status', 'Name', 'From', 'To'], c => [c.enabled === false ? 'Off' : 'On', xc('connector', c.name), c.direction === 'Inbound' ? 'Partner organization' : 'Office 365', c.direction === 'Inbound' ? 'Office 365' : 'Partner organization'], 'No connectors.');
-  }
+  root.append(connectorHealthPane());
+  root.append(...queuePanes(Array.isArray(outbound) ? outbound : [], Array.isArray(rowsOrDenied('accepted')) ? rowsOrDenied('accepted') : []));
+  root.append(mxHealthPane());
   root.append(el('a', { class: 'btn', href: '#review', text: 'See connector findings in Config review' }));
-  root.append(portals('connectors'));
+  root.append(portals('connectors'), portals('queued-messages'));
   pageEl.replaceChildren(root);
 }
 
-// Mail flow rules: the same list as Exchange admin center > Mail flow > Rules, same columns, same order.
+// Connectors > Queued messages. Runs once when the page opens, read-only:
+// Get-MessageTraceV2 -Status Pending for the chosen range, plus the Defer events of the newest 20.
+// The Exchange admin center's Queued messages report has no PowerShell or Graph read, so the per-connector
+// count is built from the same trace rows. Times are shown in this browser's time zone.
+const localTime = v => { const t = toTime(v); return Number.isFinite(t) ? new Date(t).toLocaleString() : (v ? String(v) : DASH); };
+const timeCell = v => ({ show: localTime(v), text: localTime(v), sort: toTime(v) || 0 });
+function queuePanes(outbound, accepted) {
+  const range = el('select', { name: 'range', 'aria-label': 'Time range' }, ...QUEUE_RANGES.map(r => el('option', { value: r.value, text: r.label })));
+  range.value = state.queueRange || '1';
+  const again = el('button', { class: 'btn primary', type: 'button', text: 'Read queued messages again' });
+  const byConnector = el('div', { class: 'stack' }, note('Reading queued messages…'));
+  const list = el('div', { class: 'stack' }, note('Reading queued messages…'));
+  const ran = el('div', { class: 'stack' });
+  const ranTop = el('div', { class: 'stack' });
+  const show = data => {
+    showQueue(data);
+    ranTop.replaceChildren(...[...ran.childNodes].map(n => n.cloneNode(true)));
+    const copyTop = ranTop.querySelector('button');
+    if (copyTop) copyTop.addEventListener('click', async () => { try { await navigator.clipboard.writeText(ranTop.querySelector('pre')?.textContent || ''); flash(copyTop, 'Copied'); } catch { flash(copyTop, 'Copy failed'); } });
+  };
+  const showQueue = data => {
+    const result = queueOutcome(data);
+    const label = QUEUE_RANGES.find(r => r.value === (data?.query?.range || range.value))?.label || '';
+    const cmd = el('pre', { class: 'report-pre', text: [data?.query?.command, queueDetailCommand()].filter(Boolean).join('\n\n') });
+    const who = data?.source === 'demo' ? 'Demo data (fictional Contoso), not your tenant.' : data?.query?.account ? `Run as ${data.query.account}.` : '';
+    const text = cmd.textContent;
+    const copy = el('button', { class: 'btn sm', type: 'button', text: 'Copy PowerShell' });
+    copy.addEventListener('click', async () => { try { await navigator.clipboard.writeText(text); flash(copy, 'Copied'); } catch { flash(copy, 'Copy failed'); } });
+    ran.replaceChildren(el('div', { class: 'spread' }, el('h3', { text: `The PowerShell Ex360 ran for "${label}"` }), copy), who ? note(who) : '', cmd, note('Paste it into Exchange Online PowerShell (Connect-ExchangeOnline first) to see the same queue. The second command reads one message\'s defer reason.'));
+    if (result.kind === 'denied') { const c = callout(denied(result.value) || result.value); byConnector.replaceChildren(c); list.replaceChildren(callout(denied(result.value) || result.value)); return; }
+    if (result.kind === 'error') {
+      const msg = { label: data?.signedOut ? 'Signed out' : 'Message trace failed', message: result.message, authorized: true };
+      byConnector.replaceChildren(callout(msg), note('This is an error, not an empty queue.'));
+      list.replaceChildren(callout(msg), note('This is an error, not an empty queue.'));
+      return;
+    }
+    const rows = queueRows(result.rows, result.details, outbound, accepted);
+    if (!rows.length) {
+      byConnector.replaceChildren(el('p', {}, el('span', { class: 'report-tag ok', text: 'NONE' }), ` No queued messages. ${label}.`));
+      list.replaceChildren(el('p', {}, el('span', { class: 'report-tag ok', text: 'NONE' }), ` Get-MessageTraceV2 found no Pending messages. ${label}.`));
+      return;
+    }
+    const groups = queueByConnector(rows);
+    byConnector.replaceChildren(
+      p(`${rows.length} queued message${rows.length === 1 ? '' : 's'}, ${label.toLowerCase()}.`),
+      table(['Connector', 'Queued messages', 'Oldest', 'Recipient domains', 'Last error'], groups.map(g => [
+        g.source === 'predicted' ? { show: el('span', {}, xc('connector', g.connector).show, ' ', el('span', { class: 'report-tag info', text: 'Predicted' })), text: g.connector, sort: g.connector } : g.connector,
+        { show: String(g.count), text: String(g.count), sort: g.count }, timeCell(g.oldest), g.domains.join(', ') || DASH, g.lastError || DASH]), { countLabel: ['connector', 'connectors'] }),
+      note('Built from message trace, because the Queued messages report in the Exchange admin center has no PowerShell or Graph read. That report counts mail held more than one hour on connectors only; this count also includes mail going to a recipient\'s MX. "Predicted" means trace did not name the connector, so Ex360 matched the recipient\'s domain against your outbound connectors.'));
+    list.replaceChildren(
+      p(`${rows.length} message${rows.length === 1 ? '' : 's'} with status Pending, ${label.toLowerCase()}. Newest first. Times are in your time zone. Select a message to see where it was going and why it is waiting.`),
+      table(['Date', 'Sender', 'Recipient', 'Subject', 'Status'], rows.map(r => [timeCell(r.Received), objLink(r.SenderAddress, 'address'), objLink(r.RecipientAddress, 'address'), xc('message', r.Subject || '(no subject)'), { show: statusCell(r.Status), text: r.Status || '' }]), {
+        onRowClick: i => queueDetails(rows[i], data), rowLabel: i => `Open details for ${rows[i].Subject || 'the message'} to ${rows[i].RecipientAddress}`, search: true, searchLabel: 'Search queued messages', countLabel: ['message', 'messages'] }),
+      rows.length > QUEUE_DETAIL_LIMIT ? note(`Ex360 read the defer reason for the newest ${QUEUE_DETAIL_LIMIT} when the page opened (Microsoft allows 100 trace queries per 5 minutes). Opening any other message reads its reason then.`) : '',
+      rows.length >= 1000 ? note('Ex360 stops at 1,000 messages. Pick a shorter range to see the newest ones.') : '');
+  };
+  const load = async () => {
+    state.queueRange = range.value;
+    byConnector.replaceChildren(note('Reading queued messages…'));
+    list.replaceChildren(note(state.demo ? 'Reading the Contoso demo queue…' : 'Running Get-MessageTraceV2 -Status Pending in Exchange Online…'));
+    const data = await safeGet(`/api/queue?range=${encodeURIComponent(range.value)}${state.demo ? '&demo=1' : ''}`);
+    state.queueResult = { range: range.value, data };
+    show(data);
+  };
+  const reload = () => busy(again, 'Reading…', load).catch(error => { if (error !== STALE) throw error; });
+  range.addEventListener('change', reload);
+  again.addEventListener('click', reload);
+  if (state.queueResult && state.queueResult.range === range.value) show(state.queueResult.data); else reload();
+  const controls = el('div', { class: 'row' }, el('label', { class: 'stack' }, el('span', { text: 'Time range' }), range), again);
+  return [
+    panel(h2('Queued messages by connector'), controls, byConnector, ranTop),
+    panel(h2('Queued messages'), note('Message trace status Pending: delivery is underway or was deferred and is being retried. Exchange Online retries for 24 hours, then returns the message to the sender with an NDR, so anything still Pending after about a day is unusual. All reads the full 90 days message trace keeps, as nine 10-day searches.'), list, ran),
+  ];
+}
+function queueDetails(row, data) {
+  const body = el('div', { class: 'stack' });
+  const fill = r => {
+    const pred = r.predicted || {};
+    const last = r.lastDefer;
+    const facts = [
+      ['Status', r.Status || DASH],
+      ['Date (your time zone)', localTime(r.Received)],
+      ['Sender', r.SenderAddress || DASH], ['Recipient', r.RecipientAddress || DASH],
+      ['To IP (from trace: where Exchange Online tried to deliver)', r.ToIP || DASH],
+      ['Remote host (from the defer reason)', last?.host || DASH],
+      ['Remote IP (from the defer reason)', last?.ip || DASH],
+      ['Last defer reason (from trace)', last?.reply || (r.detailRead ? 'No Defer event yet. The first attempt may still be running.' : 'Not read yet')],
+      ['Connector', r.connectorSource === 'trace' ? `${r.connector} (from trace)` : pred.connector ? `${pred.connector} (Predicted)` : 'None (Predicted)'],
+      ['Predicted next hop', `${pred.text || DASH}${pred.route && pred.connector ? '' : ''}`],
+      ['Message ID', r.MessageId || DASH], ['Size', r.Size != null ? `${r.Size} bytes` : DASH],
+    ];
+    body.replaceChildren(
+      table(['Field', 'Value'], facts),
+      pred.ruleNote ? el('div', { class: 'callout warn' }, p(`Predicted from configuration: ${pred.ruleNote}`)) : '',
+      el('h3', { text: 'Defer events' }),
+      r.defers.length ? table(['Date', 'Remote server reply', 'Remote host', 'Remote IP'], r.defers.map(d => [timeCell(d.date), d.reply || DASH, d.host || DASH, d.ip || DASH]), { countLabel: ['event', 'events'] }) : note(r.detailRead ? 'No Defer events.' : 'Reading Get-MessageTraceDetailV2…'),
+      note('Where it was trying (To IP, remote host, remote IP, reply) comes from message trace. Which connector it is going to is read from trace when Exchange recorded it; otherwise it is predicted from your outbound connectors and the recipient\'s domain, and labelled Predicted.'),
+      el('a', { class: 'btn', href: `#mb-messages?recipient=${encodeURIComponent(r.RecipientAddress || '')}&sender=${encodeURIComponent(r.SenderAddress || '')}&days=2&run=1`, text: 'Open in Message trace' }),
+      el('h3', { text: 'The same in PowerShell' }),
+      el('pre', { class: 'report-pre', text: `Get-MessageTraceDetailV2 -MessageTraceId ${r.MessageTraceId || '<MessageTraceId>'} -RecipientAddress '${String(r.RecipientAddress || '').replace(/'/g, "''")}' | Format-List Date,Event,Detail,Data` }));
+  };
+  fill(row);
+  openDetails(row.Subject || '(no subject)', body);
+  if (row.detailRead || !row.MessageTraceId || data?.source === 'demo') return;
+  const qs = new URLSearchParams({ recipient: row.RecipientAddress || '', messageTraceId: row.MessageTraceId, days: '10' });
+  safeGet(`/api/trace?${qs}`).then(res => {
+    const detail = (res?.commands || []).find(c => c && c.name === 'detail');
+    if (!detail?.ok) { row.detailRead = true; fill({ ...row, lastDefer: { reply: `Not read: ${detail?.error || res?.message || 'Get-MessageTraceDetailV2 did not answer.'}` } }); return; }
+    const d = summarizeDefers(detail.value || []);
+    Object.assign(row, { detailRead: true, defers: d.defers, lastDefer: d.last });
+    if (d.connector) Object.assign(row, { connector: d.connector, connectorSource: 'trace' });
+    fill(row);
+  }).catch(() => {});
+}
+
+// MX health for every domain in the tenant, from the DNS check Ex360 runs when it reads the organization.
+// "Check MX again" asks public DNS again from the machine running Ex360. No sign-in needed for DNS.
+function mxHealthPane() {
+  const out = el('div', { class: 'stack' });
+  const domains = state.org?.domains;
+  const again = el('button', { class: 'btn', type: 'button', text: 'Check MX again' });
+  const draw = list => {
+    const rows = mxHealth(list);
+    if (!rows.length) { out.replaceChildren(note(denied(domains) ? '' : 'No custom domains to check.')); if (denied(domains)) out.replaceChildren(callout(denied(domains))); return; }
+    const tone = { Healthy: 'ok', 'Not Exchange Online': 'medium', 'No MX': 'high', Check: 'medium', 'Not checked': 'info' };
+    out.replaceChildren(table(['Domain name', 'MX health', 'MX records (preference, host)', 'Problems'], rows.map(r => [objCell(r.domain, 'domain', { name: r.domain }), { show: el('span', { class: `report-tag ${tone[r.status] || 'info'}`, text: r.status }), text: r.status, sort: r.status }, r.records.map(x => `${x.preference} ${x.exchange}`).join(', ') || DASH, r.problems.join(' ') || 'None']), { countLabel: ['domain', 'domains'] }),
+      note('Healthy means at least one MX points at Exchange Online Protection (*.mail.protection.outlook.com). "Not Exchange Online" is expected when a gateway or on-premises server receives mail first; then the inbound connector from that system matters (Enhanced Filtering).'));
+  };
+  draw(Array.isArray(domains) ? domains : []);
+  again.addEventListener('click', () => busy(again, 'Checking DNS…', async () => {
+    const list = (Array.isArray(domains) ? domains : []).filter(d => d?.name && !/onmicrosoft\.com$/i.test(d.name));
+    const fresh = await Promise.all(list.map(async d => {
+      const dns = await safeGet(`/api/dns?domain=${encodeURIComponent(d.name)}`);
+      return dns?.ok === false ? { ...d, dns: null, dnsError: dns.message } : { ...d, dns };
+    }));
+    draw(fresh);
+  }).catch(error => { if (error !== STALE) throw error; }));
+  return panel(h2('MX health'), note('Where other organizations deliver mail for each of your domains, read from public DNS when the page opened.'), again, out);
+}
+
+// Mail Flow Rules: the same list as Exchange admin center > Mail flow > Rules, same columns, same order.
 // Selecting a row opens the rule's details, like the portal's details panel. Read-only.
 const checkMark = (on, yes = 'Yes', no = 'No') => (on == null ? DASH : { show: el('span', { class: on ? 'tick yes' : 'tick no', title: on ? yes : no, 'aria-label': on ? yes : no, text: on ? '✓' : '✕' }), text: on ? yes : no, sort: on ? 1 : 0 });
 function ruleDetails(rule) {
@@ -747,6 +1071,7 @@ function ruleDetails(rule) {
     el('h3', { text: 'Rule settings' }), table(['Setting', 'Value'], ruleSettings(rule)),
     el('h3', { text: 'Rule description, as Exchange returns it' }), el('pre', { class: 'report-pre', text: rule.Description || 'Exchange did not return a description.' }),
     eac ? el('a', { class: 'btn primary', href: eac.url, target: '_blank', rel: 'noopener noreferrer', text: 'Edit this rule in the Exchange admin center' }) : null,
+    el('a', { class: 'btn', href: `#rule-test?rule=${encodeURIComponent(rule.Name || '')}`, text: 'Test this rule' }),
     p('Ex360 only reads. The portal checks your role before it lets you change anything.', 'muted'),
   );
 }
@@ -794,17 +1119,12 @@ function renderRules() {
   pageEl.replaceChildren(root);
 }
 
-// Organization > Security policies: the parent page says which policy wins; each kind of policy has its own page.
-const SEC_AREAS = {
-  'sec-antispam': { title: 'Anti-spam (inbound)', kind: 'antiSpam', policy: 'spamPolicy', rule: 'spamRule', key: 'HostedContentFilterPolicy', portal: 'anti-spam', older: 'antiSpam' },
-  'sec-antiphish': { title: 'Anti-phishing, spoofing and impersonation', kind: 'antiPhish', policy: 'phishPolicy', rule: 'phishRule', key: 'AntiPhishPolicy', portal: 'anti-phish', older: 'antiPhish' },
-  'sec-antimalware': { title: 'Anti-malware', kind: 'antiMalware', policy: 'malwarePolicy', rule: 'malwareRule', key: 'MalwareFilterPolicy', portal: 'anti-malware' },
-  'sec-safelinks': { title: 'Safe Links (Defender)', kind: 'safeLinks', policy: 'safeLinksPolicy', rule: 'safeLinksRule', key: 'SafeLinksPolicy', portal: 'safe-links' },
-  'sec-safeattach': { title: 'Safe Attachments (Defender)', kind: 'safeAttachments', policy: 'safeAttachPolicy', rule: 'safeAttachRule', key: 'SafeAttachmentPolicy', portal: 'safe-attachments' },
-  'sec-outbound': { title: 'Outbound spam and automatic forwarding', kind: 'outbound', policy: 'outboundPolicy', rule: 'outboundRule', key: 'HostedOutboundSpamFilterPolicy', portal: 'outbound-spam' },
-  'sec-connection': { title: 'Connection filter and tenant allow list', portal: 'anti-spam' },
-  'sec-quarantine': { title: 'Quarantine policies', portal: 'quarantine-policies' },
-};
+// Organization > Threat policies: the parent page says which policy wins; every policy and rule has its own page under
+// Policies and Rules, the same groups as Microsoft Defender portal > Threat policies (public/threat-pages.js).
+const THREAT_GROUPS = [
+  { title: 'Policies', ids: ['sec-antiphish', 'sec-antispam', 'sec-antimalware', 'sec-safeattach', 'sec-safelinks'] },
+  { title: 'Rules', ids: ['sec-tabl', 'sec-emailauth', 'sec-advdelivery', 'sec-enhanced', 'sec-quarantine'] },
+];
 const noSettings = () => note('Exchange Online security settings were not read. Connect Exchange with Sign in at the top, then choose Read again.');
 function renderSecurity() {
   const root = el('div', { class: 'stack' });
@@ -815,41 +1135,42 @@ function renderSecurity() {
     root.append(panel(h2('Which policy wins'), p('For one person, Exchange uses the first match in this order: Strict preset, Standard preset, custom policies by priority, then Built-in protection (Defender) or the Default policy. Single recipient > Policies that apply works this out for a named person.'),
       presets.length ? table(['Preset', 'Part', 'State', 'Applies to'], presets.map(r => [xc('presetPolicy', r.Name), r.SafeLinksPolicy ? 'Defender (Safe Links, Safe Attachments, impersonation)' : 'Exchange Online Protection (spam, malware, phish)', r.State, [joined(r.SentTo), joined(r.SentToMemberOf), joined(r.RecipientDomainIs)].filter(Boolean).join('; ') || 'Nobody named'])) : note('No preset policies are turned on.')));
   }
-  root.append(panel(h2('Policy pages'), p('Each kind of policy has its own page under Security policies in the left pane.', 'muted'),
-    el('div', { class: 'row' }, ...Object.keys(SEC_AREAS).map(id => el('a', { class: 'btn', href: `#${id}`, text: PAGES.find(pg => pg.id === id)?.title || id })))));
-  pageEl.replaceChildren(root);
-}
-function renderSecurityArea(id) {
-  const area = SEC_AREAS[id];
-  const root = el('div', { class: 'stack' });
-  const s = settingsOf();
-  if (!state.org?.settings) {
-    if (area.older) root.append(panel(h2(area.title), showInto(state.org?.[area.older], ['Name', 'Status', 'Priority', 'Type'], r => [xc(area.kind, r.name), /disabled|off/i.test(r.state || '') ? 'Off' : 'On', r.priority ?? DASH, r.policy || DASH])));
-    else root.append(panel(h2(area.title), noSettings()));
-  } else if (area.kind) {
-    root.append(panel(h2(area.title), policyTable(area.kind, rowsOrDenied(area.policy), s[area.rule], area.key), portalDetails([area.portal])));
-  } else if (id === 'sec-connection') {
-    root.append(panel(h2(area.title), showInto(rowsOrDenied('connectionPolicy'), ['Policy', 'IP allow list', 'IP block list', 'Microsoft safe list'], c => [xc('connectionFilter', c.Name), joined(c.IPAllowList) || 'None', joined(c.IPBlockList) || 'None', yn(c.EnableSafeList)]), showInto(rowsOrDenied('allowSenders'), ['Value', 'Action', 'Override verdicts', 'Modified by', 'Last updated', 'Last used date', 'Remove on', 'Notes'], a => [a.Value, a.Action || 'Allow', '', a.ModifiedBy || '', whenCell(a.LastModifiedDateTime), whenCell(a.LastUsedDate), a.ExpirationDate ? whenCell(a.ExpirationDate) : 'Never', a.Notes || ''], 'No tenant allow entries for senders.')));
-  } else {
-    root.append(panel(h2(area.title), showInto(rowsOrDenied('quarantine'), ['Policy name', 'Last updated'], q => [xc('quarantinePolicy', q.Name), whenCell(q.WhenChanged)], 'No quarantine policies.', q => [['What the user may do', Number(q.EndUserQuarantinePermissionsValue) === 0 ? 'Nothing (admin only)' : `Permissions value ${q.EndUserQuarantinePermissionsValue}`], ['Quarantine notifications', yn(q.ESNEnabled)]]), el('a', { class: 'btn', href: '#quarantine', text: 'See what is in quarantine' }), portalDetails([area.portal])));
-  }
-  root.append(el('div', { class: 'row' }, el('a', { class: 'btn', href: '#security', text: 'Which policy wins' })));
+  root.append(panel(h2('Threat policy pages'), p('The same groups as Microsoft Defender portal > Email & collaboration > Policies & rules > Threat policies. Each page has its own entry under Threat policies in the left pane.', 'muted'),
+    ...THREAT_GROUPS.map(g => el('div', { class: 'stack' }, el('h3', { text: g.title }), el('div', { class: 'row' }, ...g.ids.map(id => el('a', { class: 'btn', href: `#${id}`, text: PAGES.find(pg => pg.id === id)?.title || id })))))));
   pageEl.replaceChildren(root);
 }
 
+// Org Config (#config) is a page and a group: the page lists the four pages under it, each one pane that used to be
+// on this page (owner's ask, 2026-11-30). They share the org read that was already loaded for #config; no new reads.
+const CONFIG_PARTS = [
+  { id: 'config-org', part: 'org', title: 'Organization and authentication', what: 'Modern authentication, SMTP AUTH, the default authentication policy, auditing, the External tag, message size limits and reply-all storm protection.' },
+  { id: 'config-auth', part: 'auth', title: 'Authentication policies (basic auth per protocol)', what: 'Each authentication policy and whether it allows basic authentication for SMTP, POP, IMAP, ActiveSync, EWS and Autodiscover.' },
+  { id: 'config-mrm', part: 'mrm', title: 'Exchange retention (MRM) policies', what: 'MRM retention policies and the tags in them: what moves to the archive or is deleted, and when.' },
+  { id: 'config-mailbox', part: 'mailbox', title: 'Mailbox policies', what: 'Outlook on the web, mobile device and sharing policies.' },
+];
 function renderConfig() {
+  const root = el('div', { class: 'stack' });
+  root.append(panel(h2('Org Config pages'), p('Organization-wide Exchange Online settings, split into the pages below (also under Org Config in the menu).'),
+    table(['Page', 'What it shows'], CONFIG_PARTS.map(c => [{ show: el('a', { class: 'obj-link', href: `#${c.id}`, text: c.title }), text: c.title, sort: c.title }, c.what]), { countLabel: ['page', 'pages'] })));
+  pageEl.replaceChildren(root);
+}
+function renderConfigPart(part) {
   const config = state.org?.config;
   const root = el('div', { class: 'stack' });
   const s = settingsOf();
   if (!state.org?.settings) {
     if (denied(config)) root.append(callout(config));
-    else if (config) root.append(panel(h2('Organization'), table(['Setting', 'Value'], [
-      ['Modern authentication (OAuth2 client profile)', config.modernAuth ? 'On' : 'Off'],
-      ['SMTP AUTH disabled for the organization', config.smtpAuthDisabled ? 'Yes' : 'No'],
-      ['Authentication policies', (config.authPolicies || []).join(', ') || 'See Exchange'],
-      ['Retention policies', (config.retention || []).join(', ')],
-    ])));
-    root.append(portals('auth-policies'), portals('owa-mobile'), portals('retention'));
+    else if (config) {
+      // Only this page's rows from the short summary; Mailbox policies has none in it.
+      const rows = {
+        org: [['Modern authentication (OAuth2 client profile)', config.modernAuth ? 'On' : 'Off'], ['SMTP AUTH disabled for the organization', config.smtpAuthDisabled ? 'Yes' : 'No']],
+        auth: [['Authentication policies', (config.authPolicies || []).join(', ') || 'See Exchange']],
+        mrm: [['Retention policies', (config.retention || []).join(', ')]],
+        mailbox: [],
+      }[part];
+      root.append(panel(h2(CONFIG_PARTS.find(c => c.part === part).title), rows.length ? table(['Setting', 'Value'], rows) : note('Not read: the detailed settings did not load. Select Read again.')));
+    }
+    root.append(portals({ org: 'auth-policies', auth: 'auth-policies', mrm: 'retention', mailbox: 'owa-mobile' }[part]));
     pageEl.replaceChildren(root);
     return;
   }
@@ -858,7 +1179,7 @@ function renderConfig() {
   const tag = (s.externalTag || [])[0] || {};
   const audit = (s.auditConfig || [])[0] || {};
   const orgErr = settingsError('org');
-  root.append(panel(h2('Organization and authentication'), orgErr ? callout(orgErr) : table(['Setting', 'Value', 'What it means'], [
+  if (part === 'org') root.append(panel(h2('Organization and authentication'), orgErr ? callout(orgErr) : table(['Setting', 'Value', 'What it means'], [
     ['Modern authentication for Outlook', yn(org.OAuth2ClientProfileEnabled), 'Off means Outlook cannot use MFA or Conditional Access.'],
     ['SMTP AUTH turned off for everyone', yn(t.SmtpClientAuthenticationDisabled), 'No means any mailbox can send with a password over SMTP AUTH.'],
     ['Default authentication policy', org.DefaultAuthenticationPolicy || 'None', 'Blocks basic authentication per protocol for everyone not assigned another policy.'],
@@ -868,10 +1189,10 @@ function renderConfig() {
     ['Max send and receive size', `${t.MaxSendSize || '—'} / ${t.MaxReceiveSize || '—'}`, 'Organization limits. Mailboxes can be lower.'],
     ['Reply-all storm protection', yn(t.ReplyAllStormProtectionEnabled), 'Stops runaway reply-all threads.'],
   ])));
-  root.append(panel(h2('Authentication policies (basic auth per protocol)'), showInto(rowsOrDenied('auth'), ['Policy', 'SMTP', 'POP', 'IMAP', 'ActiveSync', 'EWS', 'Autodiscover'], a => [xc('authPolicy', a.Name), yn(a.AllowBasicAuthSmtp), yn(a.AllowBasicAuthPop), yn(a.AllowBasicAuthImap), yn(a.AllowBasicAuthActiveSync), yn(a.AllowBasicAuthWebServices), yn(a.AllowBasicAuthAutodiscover)], 'No authentication policies.'), portalDetails(['auth-policies', 'conditional-access'])));
+  if (part === 'auth') root.append(panel(h2('Authentication policies (basic auth per protocol)'), showInto(rowsOrDenied('auth'), ['Policy', 'SMTP', 'POP', 'IMAP', 'ActiveSync', 'EWS', 'Autodiscover'], a => [xc('authPolicy', a.Name), yn(a.AllowBasicAuthSmtp), yn(a.AllowBasicAuthPop), yn(a.AllowBasicAuthImap), yn(a.AllowBasicAuthActiveSync), yn(a.AllowBasicAuthWebServices), yn(a.AllowBasicAuthAutodiscover)], 'No authentication policies.'), portalDetails(['auth-policies', 'conditional-access'])));
   const tags = s.retentionTags || [];
-  root.append(panel(h2('Exchange retention (MRM) policies'), p('MRM moves mail to the archive or deletes it on a schedule. It does not preserve mail; Purview retention does that (see Retention under Compliance).'), showInto(rowsOrDenied('retention'), ['Policy', 'Default', 'Tags'], r => [xc('mrmPolicy', r.Name), yn(r.IsDefault), joined(r.RetentionPolicyTagLinks)]), showInto(rowsOrDenied('retentionTags'), ['Tag', 'Type', 'After', 'Action', 'On'], r => [xc('mrmPolicy', r.Name), r.Type, String(r.AgeLimitForRetention || '').replace(/\.00:00:00$/, ' days'), r.RetentionAction, yn(r.RetentionEnabled)], tags.length ? '' : 'No retention tags.'), portalDetails(['retention'])));
-  root.append(panel(h2('Mailbox policies'), showInto(rowsOrDenied('owa'), ['Outlook on the web policy', 'Default', 'Other storage providers', 'Direct file access on public computers'], r => [xc('owaPolicy', r.Name), yn(r.IsDefault), yn(r.AdditionalStorageProvidersAvailable), yn(r.DirectFileAccessOnPublicComputersEnabled)]), showInto(rowsOrDenied('mobile'), ['Mobile device policy', 'Default', 'Password required', 'Non-provisionable devices allowed'], r => [r.Name, yn(r.IsDefault), yn(r.PasswordEnabled), yn(r.AllowNonProvisionableDevices)]), showInto(rowsOrDenied('sharing'), ['Sharing policy', 'Default', 'Enabled', 'Domains'], r => [r.Name, yn(r.Default), yn(r.Enabled), joined(r.Domains)]), portalDetails(['owa-mobile'])));
+  if (part === 'mrm') root.append(panel(h2('Exchange retention (MRM) policies'), p('MRM moves mail to the archive or deletes it on a schedule. It does not preserve mail; Purview retention does that (see Retention under Compliance).'), showInto(rowsOrDenied('retention'), ['Policy', 'Default', 'Tags'], r => [xc('mrmPolicy', r.Name), yn(r.IsDefault), joined(r.RetentionPolicyTagLinks)]), showInto(rowsOrDenied('retentionTags'), ['Tag', 'Type', 'After', 'Action', 'On'], r => [xc('mrmPolicy', r.Name), r.Type, String(r.AgeLimitForRetention || '').replace(/\.00:00:00$/, ' days'), r.RetentionAction, yn(r.RetentionEnabled)], tags.length ? '' : 'No retention tags.'), portalDetails(['retention'])));
+  if (part === 'mailbox') root.append(panel(h2('Mailbox policies'), showInto(rowsOrDenied('owa'), ['Outlook on the web policy', 'Default', 'Other storage providers', 'Direct file access on public computers'], r => [xc('owaPolicy', r.Name), yn(r.IsDefault), yn(r.AdditionalStorageProvidersAvailable), yn(r.DirectFileAccessOnPublicComputersEnabled)]), showInto(rowsOrDenied('mobile'), ['Mobile device policy', 'Default', 'Password required', 'Non-provisionable devices allowed'], r => [r.Name, yn(r.IsDefault), yn(r.PasswordEnabled), yn(r.AllowNonProvisionableDevices)]), showInto(rowsOrDenied('sharing'), ['Sharing policy', 'Default', 'Enabled', 'Domains'], r => [r.Name, yn(r.Default), yn(r.Enabled), joined(r.Domains)]), portalDetails(['owa-mobile'])));
   pageEl.replaceChildren(root);
 }
 
@@ -922,17 +1243,8 @@ function licenseLine(feature) {
 }
 function mailboxWho() {
   const box = mb() || {};
-  return { address: box.primary || '', primary: box.primary || '', id: box.id || '', memberOf: box.memberOf || [] };
+  return { address: box.primary || '', primary: box.primary || '', id: box.id || '', upn: box.upn || '', aliases: box.aliases || [], memberOf: box.memberOf || [] };
 }
-function renderOnprem() {
-  pageEl.replaceChildren(panel(
-    el('p', { class: 'badge', text: ONPREM.status }),
-    h2(ONPREM.title),
-    p(ONPREM.body),
-    el('ul', { class: 'plain' }, ...ONPREM.later.map(item => el('li', { text: item }))),
-  ));
-}
-
 async function ensureBox() {
   if (state.box && state.box.mailbox?.id === state.mailboxId) return;
   const id = state.mailboxId || (state.demo ? 'megan.bowen@contoso.com' : '');
@@ -1076,10 +1388,10 @@ function reportSection(s) {
   const main = (s.portals?.[0] || portalsFor(panePortal(currentView(), s.title, recipientKind())))?.links?.[0];
   return foldPane(el('section', { class: 'panel stack report-section', id: `report-${s.id}` },
     el('h2', { text: s.title }),
-    main ? el('div', { class: 'row pane-portal' }, el('a', { class: 'btn primary sm', href: main.url, target: '_blank', rel: 'noopener noreferrer', text: `Open in portal: ${main.name}` })) : null,
     s.intro ? el('p', { class: 'report-intro', text: s.intro }) : null,
     ...s.blocks.map(reportBlock),
-    reportPortals(s.portals)));
+    reportPortals(s.portals),
+    main ? portalLinksBlock([main]) : null));
 }
 // A holder that fills in when the full mailbox read finishes. ids picks the report sections to show, in that
 // order; trim(section) may drop blocks or rows another page already shows.
@@ -1176,7 +1488,7 @@ async function renderRecipient() {
   if (kind === 'mailuser') rows.push(['Licenses', (mailbox.licenses || []).join(', ') || 'None']);
   if (kind === 'm365group') rows.push(['Size', mailbox.size || DASH]);
   if (kind === 'publicfolder') rows.push(['Forwards to', mailbox.forwarding?.smtp ? objLink(mailbox.forwarding.smtp, 'address') : 'Not set'], ['Also keeps a copy in the folder', mailbox.forwarding?.deliverAndForward ? 'Yes' : 'No']);
-  const traceLink = (field, text) => el('a', { class: 'btn primary', href: `#trace?${field}=${encodeURIComponent(mailbox.primary)}&days=10&run=1`, text });
+  const traceLink = (field, text) => el('a', { class: 'btn primary', href: `#mb-messages?${field}=${encodeURIComponent(mailbox.primary)}&days=10&run=1`, text });
   const status = el('p', { class: 'muted', role: 'status', 'aria-live': 'polite' });
   const reportId = mailbox.primary || mailbox.id;
   root.append(panel(h2('General'), table(['Field', 'Value'], rows),
@@ -1307,7 +1619,7 @@ async function renderReview() {
     panel(note('Check'), el('div', { class: 'metric', text: String(c.medium) })),
     panel(note('Tidy up, notes and passes'), el('div', { class: 'metric', text: `${c.low} · ${c.info} · ${c.ok}` })),
   ));
-  root.append(panel(h2('How to read this'), p(`Each line says what is configured, why it matters, and what to check next. ${state.demo ? 'This is fictional Contoso data.' : 'This was read live with your own permissions. Anything your role cannot read says Not authorized.'} Ex360 changes nothing; every fix is made in the portal under "Where to change this", after your change process.`), el('div', { class: 'row' }, download, el('a', { class: 'btn', href: '#trace', text: 'Trace a message' }), el('a', { class: 'btn', href: '#mb-recipient', text: 'Single recipient' }))));
+  root.append(panel(h2('How to read this'), p(`Each line says what is configured, why it matters, and what to check next. ${state.demo ? 'This is fictional Contoso data.' : 'This was read live with your own permissions. Anything your role cannot read says Not authorized.'} Ex360 changes nothing; every fix is made in the portal under "Where to change this", after your change process.`), el('div', { class: 'row' }, download, el('a', { class: 'btn', href: '#mb-messages', text: 'Message trace' }), el('a', { class: 'btn', href: '#mb-recipient', text: 'Single recipient' }))));
   const top = review.areas.flatMap(a => a.findings.filter(f => f.severity === 'high').map(f => ({ ...f, area: a.title })));
   if (top.length) root.append(panel(h2('Fix first'), el('ul', { class: 'report-list' }, ...top.map(f => el('li', {}, sevTag('high'), el('span', { text: ` ${f.title}. ${f.next || ''} (${f.area})` }))))));
   for (const a of review.areas) {
@@ -1470,6 +1782,8 @@ function traceDetails(row, query) {
     if (/quarantin/i.test(row.Status) || verdict.events.some(e => /quarantin/i.test(e.detail))) links.append(el('a', { class: 'btn primary', href: '#quarantine', text: 'Open Quarantine', onclick: () => { state.quarantineQuery = { recipient: row.RecipientAddress }; } }));
     if (verdict.events.some(e => e.code)) links.append(el('a', { class: 'btn', href: '#playbooks', text: 'Look up the NDR code' }));
     links.append(el('a', { class: 'btn', href: '#hops', text: 'Analyze the headers' }));
+    // NextHop predicts this message from today's configuration and sets the prediction beside these events.
+    links.append(el('a', { class: 'btn primary', href: '#nexthop', text: 'Compare with NextHop', onclick: () => queueTraceCompare(row, events) }));
     const eac = portalsFor('message-trace')?.links?.[0];
     if (eac) links.append(el('a', { class: 'btn', href: eac.url, target: '_blank', rel: 'noopener noreferrer', text: 'Open Message trace in the Exchange admin center' }));
     const timeline = tl.steps.map(e => [
@@ -1503,14 +1817,21 @@ function traceDetails(row, query) {
     ].filter(Boolean));
   });
 }
-async function renderTrace() {
+// Owner ask, 2026-11-30: Trace a message (#trace) is merged into Single recipient > Message trace (#mb-messages).
+// This is the full search that page had: any sender, recipient, message ID or subject, up to 90 days, delivery status,
+// the empty-result retries, historical searches and the details flyout (with Compare with NextHop). Old #trace links
+// land on #mb-messages with their query (LEGACY_VIEWS). With a recipient open and no other search, it is filled in
+// with that recipient.
+function traceSearch(recipient) {
   const root = el('div', { class: 'stack' });
   const q = queryFromHash(location.hash);
   // A link that names an address or message ID (for example from Single recipient > Recipient) wins over the last search.
   const fromLink = Boolean(q.sender || q.recipient || q.messageId);
-  const last = fromLink ? { sender: q.sender || '', recipient: q.recipient || '', messageId: q.messageId || '', days: ['1', '2', '7', '10'].includes(q.days) ? q.days : '2' } : state.traceQuery || {};
+  const dayOk = d => TRACE_DAY_CHOICES.map(c => c[0]).includes(d);
+  const last = fromLink ? { sender: q.sender || '', recipient: q.recipient || '', messageId: q.messageId || '', days: dayOk(q.days) ? q.days : '2' }
+    : state.traceQuery || (recipient ? { recipient, days: dayOk('10') ? '10' : '2' } : {});
   const field = (name, label, value, placeholder) => el('label', { class: 'stack' }, el('span', { text: label }), el('input', { name, value: value || '', placeholder: placeholder || '', autocomplete: 'off', spellcheck: 'false' }));
-  const days = el('select', { name: 'days' }, ...[['1', 'Last 24 hours'], ['2', 'Last 2 days'], ['7', 'Last 7 days'], ['10', 'Last 10 days']].map(([v, t]) => el('option', { value: v, text: t })));
+  const days = el('select', { name: 'days' }, ...TRACE_DAY_CHOICES.map(([v, t]) => el('option', { value: v, text: t })));
   days.value = last.days || '2';
   const status = el('select', { name: 'status' }, ...[['', 'All'], ['Delivered', 'Delivered'], ['Expanded', 'Expanded'], ['Failed', 'Failed'], ['Pending', 'Pending'], ['Quarantined', 'Quarantined'], ['FilteredAsSpam', 'Filtered as spam'], ['GettingStatus', 'Getting status']].map(([v, t]) => el('option', { value: v, text: t })));
   status.value = last.status || '';
@@ -1520,7 +1841,7 @@ async function renderTrace() {
     el('div', { class: 'grid grid-3' }, field('sender', 'Senders', last.sender ?? q.sender, 'someone@example.com'), field('recipient', 'Recipients', last.recipient ?? q.recipient, 'user@yourdomain.com'), field('messageId', 'Message ID (with angle brackets)', last.messageId ?? q.messageId, '<id@server>')),
     el('div', { class: 'row' }, el('label', { class: 'stack' }, el('span', { text: 'Subject' }), subjectFilter), el('label', { class: 'stack grow' }, el('span', { text: 'Subject text' }), el('input', { name: 'subject', value: last.subject || '', placeholder: 'Part of the subject line', autocomplete: 'off' }))),
     el('div', { class: 'row' }, el('label', { class: 'stack' }, el('span', { text: 'Time range' }), days), el('label', { class: 'stack' }, el('span', { text: 'Delivery status' }), status), el('button', { class: 'btn primary', type: 'submit', text: 'Search message trace' })),
-    note('Fill in at least one of senders, recipients, message ID or subject. Senders and recipients must be the full address (Get-MessageTraceV2 has no wildcards). The sender is the envelope sender (MAIL FROM), which can differ from the From line the user sees. Message trace keeps 90 days, one search covers up to 10 days, and results can lag 5 to 10 minutes. Select a message to see its events.'));
+    note('Fill in at least one of senders, recipients, message ID or subject. Senders and recipients must be the full address (Get-MessageTraceV2 has no wildcards). The sender is the envelope sender (MAIL FROM), which can differ from the From line the user sees. Message trace keeps 90 days and one Get-MessageTraceV2 call covers up to 10 days, so 30, 60 and 90 days are read as 10-day windows, newest first, up to 1,000 messages (Microsoft allows 100 trace queries per 5 minutes per tenant). Results can lag 5 to 10 minutes. Select a message to see its events.'));
   const out = el('div', { class: 'stack' });
   const run = async data => {
     if (!data.sender && !data.recipient && !data.messageId && !data.subject) { out.replaceChildren(callout({ label: 'Search', message: 'Enter a sender, a recipient, a message ID or a subject.', authorized: true })); return; }
@@ -1564,14 +1885,16 @@ async function renderTrace() {
     }
     const rows = result.rows.map(r => ({ ...r, source: data.source || (state.demo ? 'demo' : 'live') }));
     const wrap = table(['Date', 'Sender', 'Recipient', 'Subject', 'Status'], rows.map(r => [{ show: formatUtc(r.Received), text: formatUtc(r.Received), sort: toTime(r.Received) }, objLink(r.SenderAddress, 'address'), objLink(r.RecipientAddress, 'address'), xc('message', r.Subject || '(no subject)'), { show: statusCell(r.Status), text: r.Status || '' }]), { onRowClick: i => traceDetails(rows[i], state.traceQuery), rowLabel: i => `Open details for ${rows[i].Subject || 'the message'} to ${rows[i].RecipientAddress}`, search: true, searchLabel: 'Search results', countLabel: ['message', 'messages'] });
-    out.replaceChildren(panel(h2(`Message trace search results: ${rows.length}`), p('Newest first, like the portal. Dates are in UTC. Select a message to open its details.', 'muted'), wrap, rows.length >= 200 ? note('Showing the first 200. Narrow the search to see the rest.') : null, ranBlock(data, 'The command Ex360 ran')));
+    out.replaceChildren(panel(h2(`Message trace search results: ${rows.length}`), p('Newest first, like the portal. Dates are in UTC. Select a message to open its details.', 'muted'), wrap, rows.length >= 200 ? note(`Showing the first ${rows.length}. Ex360 stops at 200 rows for 10 days or less and 1,000 rows for longer searches. Narrow the search, or use a historical search below for a bigger set.`) : null, ranBlock(data, 'The command Ex360 ran')));
   };
   let portalBox = portals('message-trace', state.traceQuery ? traceCommand(state.traceQuery) : '');
   const refreshPortal = () => { const next = portals('message-trace', state.traceQuery ? traceCommand(state.traceQuery) : ''); portalBox.replaceWith(next); portalBox = next; };
-  root.append(panel(h2('Search'), form), out, portalBox);
-  pageEl.replaceChildren(root);
-  if (fromLink && q.run === '1' && !(state.traceQuery && state.traceQuery.sender === last.sender && state.traceQuery.recipient === last.recipient && state.traceQuery.messageId === last.messageId && String(state.traceQuery.days) === last.days)) form.requestSubmit();
-  else showResults();
+  root.append(panel(h2('Search message trace'), p('Any sender, recipient, message ID or subject, up to 90 days. Not tied to the recipient open above.', 'muted'), form), out, ...historyPanes(opsCtx()), portalBox);
+  const start = () => {
+    if (fromLink && q.run === '1' && !(state.traceQuery && state.traceQuery.sender === last.sender && state.traceQuery.recipient === last.recipient && state.traceQuery.messageId === last.messageId && String(state.traceQuery.days) === last.days)) form.requestSubmit();
+    else showResults();
+  };
+  return { root, start };
 }
 
 function quarantineNodes(data) {
@@ -1615,33 +1938,6 @@ async function renderQuarantine() {
   root.append(panel(h2('Search quarantine'), form), out, portals('quarantine-messages'), portals('quarantine'));
   pageEl.replaceChildren(root);
   load();
-}
-
-function policyTable(kind, policyRows, ruleRows, policyKey) {
-  const holder = el('div', { class: 'stack' });
-  const denyP = denied(policyRows);
-  if (denyP) { holder.append(callout(denyP)); return holder; }
-  const policies = Array.isArray(policyRows) ? policyRows : [];
-  const rules = Array.isArray(ruleRows) ? ruleRows : [];
-  if (!policies.length) { holder.append(note('No policies returned.')); return holder; }
-  const rows = [];
-  for (const pol of policies) {
-    const rule = rules.find(r => r[policyKey] === pol.Name);
-    const kindText = pol.RecommendedPolicyType ? `${pol.RecommendedPolicyType} preset` : pol.IsBuiltInProtection ? 'Built-in protection (everyone not in another policy)' : pol.IsDefault ? 'Default (everyone not in another policy)' : 'Custom';
-    const scope = rule ? [rule.State && rule.State !== 'Enabled' ? `Rule ${rule.State}.` : '', `Priority ${rule.Priority ?? '—'}.`, joined(rule.SentTo) && `Users: ${joined(rule.SentTo)}.`, joined(rule.SentToMemberOf) && `Groups: ${joined(rule.SentToMemberOf)}.`, joined(rule.RecipientDomainIs) && `Domains: ${joined(rule.RecipientDomainIs)}.`, (joined(rule.ExceptIfSentTo) || joined(rule.ExceptIfSentToMemberOf)) && `Except: ${[joined(rule.ExceptIfSentTo), joined(rule.ExceptIfSentToMemberOf)].filter(Boolean).join(', ')}.`].filter(Boolean).join(' ') : (pol.IsDefault || pol.IsBuiltInProtection ? 'Applies to everyone not covered by another policy.' : pol.RecommendedPolicyType ? 'Scoped by the preset policy rule.' : 'No rule found, so this policy applies to nobody.');
-    const words = settingsWords(kind, pol);
-    // Defender portal policy lists show Name, Status, Priority and Type; the settings open in the flyout.
-    const always = pol.IsDefault || pol.IsBuiltInProtection;
-    const status = always ? 'Always on' : rule ? (rule.State && rule.State !== 'Enabled' ? 'Off' : 'On') : pol.RecommendedPolicyType ? 'On' : 'Off';
-    const priority = always ? 'Lowest' : rule?.Priority ?? (pol.RecommendedPolicyType === 'Strict' ? 'Highest' : pol.RecommendedPolicyType ? 'High' : DASH);
-    const type = pol.RecommendedPolicyType ? `${pol.RecommendedPolicyType} preset security policy` : pol.IsBuiltInProtection ? 'Built-in protection' : pol.IsDefault ? 'Default policy' : 'Custom policy';
-    rows.push({ pol, kindText, scope, words, cells: [xc(kind, pol.Name), status, { show: String(priority), text: String(priority), sort: typeof priority === 'number' ? priority : priority === 'Highest' ? -2 : priority === 'High' ? -1 : 9999 }, type] });
-  }
-  holder.append(table(['Name', 'Status', 'Priority', 'Type'], rows.map(r => r.cells), { onRowClick: i => {
-    const r = rows[i];
-    openDetails(r.pol.Name, p(r.kindText), p(r.scope), r.words.length ? el('ul', { class: 'plain' }, ...r.words.map(w => el('li', { text: w }))) : note('No settings to explain.'));
-  }, rowLabel: i => `Open details for ${rows[i].pol.Name}`, countLabel: ['policy', 'policies'] }));
-  return holder;
 }
 
 // ---- Single recipient pages added 2026-11-26: Licenses and service plans, Calendar and folder permissions,
@@ -1724,27 +2020,32 @@ const extraViews = {
     });
     root.append(portals('mobile-devices'), portals('owa-mobile'));
   }),
-  'mb-messages': () => guard((root, box) => {
-    const who = box.primary;
-    const q = role => new URLSearchParams({ [role]: who, days: '10', ...(state.demo ? { demo: '1' } : {}) });
-    const { pane, result } = readPane('Message trace for this recipient', `Mail ${box.displayName} received and sent in the last 10 days, the most Get-MessageTraceV2 returns. Nothing is read until you ask. Select a message for every hop.`, 'trace', 'Read message trace', 'Reading message trace…',
-      async () => { const [inbound, outbound] = await Promise.all([safeGet(`/api/trace?${q('recipient')}`), safeGet(`/api/trace?${q('sender')}`)]); return { inbound, outbound }; },
-      [el('a', { class: 'btn', href: `#trace?recipient=${encodeURIComponent(who)}&days=10&run=1`, text: 'Open in Trace a message' })]);
-    root.append(pane);
-    if (result) root.append(tracePane('Received', result.inbound, 'recipient', who), tracePane('Sent', result.outbound, 'sender', who));
-    root.append(portals('message-trace', `Get-MessageTraceV2 -RecipientAddress ${who} -StartDate (Get-Date).AddDays(-10) -EndDate (Get-Date)\nGet-MessageTraceV2 -SenderAddress ${who} -StartDate (Get-Date).AddDays(-10) -EndDate (Get-Date)`));
-  }),
-  'mb-quarantine': () => guard((root, box) => {
-    const who = box.primary;
-    const { pane, result } = readPane('Quarantine for this recipient', `Messages held for ${box.displayName} in the last 30 days, why each was held and who can release it. Nothing is read until you ask. Ex360 only reads; release and delete are done in the Defender portal.`, 'quarantine', 'Read quarantine', 'Reading quarantine…',
-      () => safeGet(`/api/quarantine?recipient=${encodeURIComponent(who)}&days=30${demoAnd()}`),
-      [el('a', { class: 'btn', href: '#quarantine', text: 'Open quarantine for the whole organization' })]);
-    root.append(pane);
-    if (result) root.append(...quarantineNodes(result).filter(Boolean));
-    root.append(portals('quarantine-messages', `Get-QuarantineMessage -RecipientAddress ${who} -StartReceivedDate (Get-Date).AddDays(-30) -EndReceivedDate (Get-Date)`));
-  }),
+  // Message trace: this recipient's last 10 days when a recipient is open, then the full search (was Trace a message).
+  // The full search works with no recipient open, so an outside sender, a message ID or a subject can be searched too.
+  'mb-messages': () => {
+    const root = el('div', { class: 'stack' });
+    root.append(picker());
+    const box = mb();
+    const na = box ? notApplicable(currentView()) : null;
+    if (na) root.append(na);
+    else if (box) {
+      const who = box.primary;
+      const q = role => new URLSearchParams({ [role]: who, days: '10', ...(state.demo ? { demo: '1' } : {}) });
+      const { pane, result } = readPane('Message trace for this recipient', `Mail ${box.displayName} received and sent in the last 10 days, the most Get-MessageTraceV2 returns. Nothing is read until you ask. Select a message for every hop. For 30 to 90 days, a message ID or a subject, use Search message trace below.`, 'trace', 'Read message trace', 'Reading message trace…',
+        async () => { const [inbound, outbound] = await Promise.all([safeGet(`/api/trace?${q('recipient')}`), safeGet(`/api/trace?${q('sender')}`)]); return { inbound, outbound }; });
+      root.append(pane);
+      if (result) root.append(tracePane('Received', result.inbound, 'recipient', who), tracePane('Sent', result.outbound, 'sender', who));
+    }
+    const search = traceSearch(box && !na ? box.primary : '');
+    root.append(search.root);
+    pageEl.replaceChildren(root);
+    search.start();
+  },
+  // Owner ask, 2026-11-29: Single recipient > Quarantine shows every place something about this person can be
+  // quarantined, blocked or locked out (account, email, Teams, files, phones, computers), not only held email.
+  'mb-quarantine': () => (everyPlaceApplies(recipientKind()).applies ? renderMbLockouts() : renderMbQuarantineMail()),
   'mb-changes': () => guard((root, box) => {
-    const { pane, result } = readPane('Admin changes made to this recipient', `Changes admins made to ${box.displayName}: Exchange settings from the admin audit log (last 90 days, Search-AdminAuditLog -ObjectIds) and directory changes from the Microsoft Entra audit log (licenses, groups, passwords, roles). Nothing is read until you ask.`, 'audit', 'Read admin changes', 'Searching changes…', () => readExtra('audit'));
+    const { pane, result } = readPane('Admin changes made to this recipient', `Changes admins made to ${box.displayName}: Exchange settings from the admin audit log (last 90 days, Search-UnifiedAuditLog -RecordType ExchangeAdmin -ObjectIds) and directory changes from the Microsoft Entra audit log (licenses, groups, passwords, roles). Nothing is read until you ask.`, 'audit', 'Read admin changes', 'Searching changes…', () => readExtra('audit'));
     root.append(pane);
     if (result) {
       const failed = extraFailed(result);
@@ -1764,18 +2065,222 @@ const extraViews = {
   }),
 };
 
+// Context for the read-only operations pages in ops-pages.js.
+// Single recipient > Group and DL Memberships (public/group-membership-page.js).
+function gmCtx() {
+  return { ...opsCtx(), portals: () => portals('groups'), openPane: title => { openPanes()[paneKey(title)] = true; }, recipient: mb()?.primary || '', me: state.session?.account?.username || '' };
+}
+function opsCtx() {
+  return { el, panel, h2, p, note, table, busy, flash, callout, denied, portals, openDetails, pageEl, demo: state.demo, current: currentView, rerender: () => render() };
+}
+function threatCtx() {
+  return { ...opsCtx(), xc, mxNotExo };
+}
+// ---- Lockouts and quarantine, Mail clients and devices (Single recipient) and Messaging apps (Organization).
+// Owner ask, 2026-11-28: "ITS EXTREMELY VALUABLE to have a single spot that tracks all this down": every way this
+// person can be locked out of their computer, account, email or phone, and who else is locked out that an admin may
+// need to get back in. Read-only; each check names the portal page where it is fixed.
+const LOCK_TONE = { blocked: 'high', warn: 'medium', ok: 'ok', unknown: 'info', none: 'info' };
+const lockTag = status => ({ show: el('span', { class: `report-tag ${LOCK_TONE[status] || 'info'}`, text: STATUS_WORDS[status] || status }), text: STATUS_WORDS[status] || status, sort: ['blocked', 'warn', 'unknown', 'ok', 'none'].indexOf(status) });
+const isoLike = v => typeof v === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d/.test(v);
+const lockCell = v => (isoLike(v) ? { show: formatUtc(v), text: formatUtc(v), sort: toTime(v) } : v === '' || v == null ? DASH : String(v));
+const lockLink = (text, url) => (url ? { show: el('a', { class: 'obj-link', href: url, target: '_blank', rel: 'noopener noreferrer', text: text || 'Open' }), text: text || '', sort: text || '' } : text || DASH);
+function lockTable(t) {
+  if (t.failed) return callout({ ...t.failed, label: t.failed.label || 'Could not read', authorized: t.failed.authorized !== false });
+  if (!t.rows.length) return note(t.empty || 'Nothing to show.');
+  return table(t.headers, t.rows.map((r, i) => r.map((v, j) => (j === 0 && t.links?.[i] ? lockLink(String(v || 'Open'), t.links[i]) : lockCell(v)))), { countLabel: ['row', 'rows'] });
+}
+// One callout per permission a check was refused for, with the sign-in that grants it.
+// Get-QuarantineMessage is missing from the session when the signed-in admin has none of the roles that include it.
+const QUARANTINE_ROLES = 'Get-QuarantineMessage: Global Reader, Security Reader, Security Operator, Quarantine Administrator or Security Administrator';
+function quarantineRefusal(error) {
+  const msg = String(error || 'The quarantine read failed.');
+  return /not recognized|not authori[sz]ed|access (is )?denied|insufficient/i.test(msg)
+    ? { ok: false, authorized: false, label: 'Not authorized', permission: QUARANTINE_ROLES, message: `Your account cannot run Get-QuarantineMessage. It needs one of these roles: Global Reader, Security Reader, Security Operator, Quarantine Administrator or Security Administrator. (${msg})` }
+    : { ok: false, authorized: true, label: 'Could not read', message: msg };
+}
+function refusalCallouts(refusals) {
+  const seen = new Set();
+  return refusals.filter(r => r && r.authorized === false && r.permission && !seen.has(r.permission) && seen.add(r.permission)).slice(0, 6).map(r => callout(r));
+}
+// Microsoft 365 admin center > Settings > Org settings > Services > Reports. Only a Global Administrator changes it.
+const CONCEAL_STEPS = 'To show names: Microsoft 365 admin center > Settings > Org settings > Services > Reports, clear "Conceal user, group, and site names in all reports" (some tenants show "In all reports, display de-identified names"), then Save. Only a Global Administrator can change it, and Ex360 never does.';
+function concealCallout(state, settingFailed, settingUrl) {
+  if (state === true) return el('div', { class: 'callout warn', role: 'status' }, el('strong', { text: 'User names are hidden in Microsoft 365 reports' }), el('p', { text: `The report lists a code instead of each user name, so Ex360 cannot match people to rows. ${CONCEAL_STEPS}` }), el('a', { class: 'btn', href: settingUrl, target: '_blank', rel: 'noopener noreferrer', text: 'Open the Reports setting' }));
+  if (state === null) return el('div', { class: 'stack' }, el('div', { class: 'callout warn', role: 'status' }, el('strong', { text: 'Ex360 could not tell whether user names are hidden' }), el('p', { text: `The name-hiding setting could not be read and the report did not show either way. ${CONCEAL_STEPS}` })), settingFailed ? callout({ ...settingFailed, authorized: settingFailed.authorized !== false }) : null);
+  return null;
+}
+// A group, contact or public folder has no sign-in or devices, so only mail held for it applies.
+function renderMbQuarantineMail() {
+  return guard((root, box) => {
+    const who = box.primary;
+    root.append(el('div', { class: 'callout', role: 'status' }, el('strong', { text: `Only email quarantine applies to ${box.displayName}` }), p(everyPlaceApplies(recipientKind()).reason)));
+    const { pane, result } = readPane('Quarantine for this recipient', `Messages held for ${box.displayName} in the last 30 days, why each was held and who can release it. Nothing is read until you ask. Ex360 only reads; release and delete are done in the Defender portal.`, 'quarantine', 'Read quarantine', 'Reading quarantine…',
+      () => safeGet(`/api/quarantine?recipient=${encodeURIComponent(who)}&days=30${demoAnd()}`),
+      [el('a', { class: 'btn', href: '#quarantine', text: 'Open quarantine for the whole organization' })]);
+    root.append(pane);
+    if (result) root.append(...quarantineNodes(result).filter(Boolean));
+    root.append(portals('quarantine-messages', `Get-QuarantineMessage -RecipientAddress ${who} -StartReceivedDate (Get-Date).AddDays(-30) -EndReceivedDate (Get-Date)`));
+  });
+}
+// Teams messages and files held in quarantine, in the Defender portal's Quarantine > Teams messages and Files
+// tab columns (read live in the portal 2026-11-29). File fields Get-QuarantineMessage may not fill show a dash.
+const utcCell = v => (v ? { show: formatUtc(v), text: formatUtc(v), sort: toTime(v) } : DASH);
+function heldTable(rows, kind) {
+  if (!rows.length) return note(kind === 'files' ? 'No file this person uploaded or received is held.' : 'No Teams message for this person is held.');
+  if (kind === 'files') {
+    return table(['User', 'Location', 'Attachment filename', 'File URL', 'Release status', 'Expires'], rows.map(r => [
+      r.UserName || r.SenderAddress || [].concat(r.RecipientAddress || [])[0] || DASH, r.Location || r.EntityType || DASH, r.FileName || r.Subject || DASH,
+      r.FileUrl ? lockLink(r.FileUrl, r.FileUrl) : DASH, r.ReleaseStatus || DASH, utcCell(r.Expires)]), { countLabel: ['file', 'files'] });
+  }
+  return table(['Teams message text', 'Time received', 'Release status', 'Sender', 'Quarantine reason', 'Policy type', 'Policy name', 'Expires', 'Recipient address'], rows.map(r => [
+    r.Subject || DASH, utcCell(r.ReceivedTime), r.ReleaseStatus || DASH, r.SenderAddress || DASH, r.QuarantineTypes || r.Type || DASH, r.PolicyType || DASH, r.PolicyName || DASH,
+    utcCell(r.Expires), [].concat(r.RecipientAddress || []).join(', ') || DASH]), { countLabel: ['message', 'messages'] });
+}
+function renderMbLockouts() {
+  return guard((root, box) => {
+    const who = { id: box.id || '', upn: box.upn || '', primary: box.primary || '', displayName: box.displayName || '', type: box.type === 'User' ? '' : box.type || '', kind: recipientKind() || '' };
+    const q = `address=${encodeURIComponent(who.primary)}&upn=${encodeURIComponent(who.upn)}&id=${encodeURIComponent(who.id)}${demoAnd()}`;
+    const { pane, result } = readPane('Is anything quarantining or locking this person out?', `Checks every place ${box.displayName} can be quarantined or blocked. The account: disabled, at risk, no MFA method registered, sign-ins or background sign-ins stopped (a phone mail app renewing its sign-in), sessions revoked, password expired, no Exchange licence or a suspended subscription, contained by Defender, a Microsoft service incident. Email, Teams and files: restricted from sending, email held in quarantine, Teams messages held in quarantine, files from SharePoint, OneDrive or Teams held in quarantine, email apps or Exchange Web Services turned off, mailbox, Recoverable Items or archive full, sent mail that failed. Phones and tablets: mail apps quarantined or blocked by Exchange, a remote wipe waiting, Intune app protection. Computers: Intune compliance and device actions, Entra device disabled, Defender isolation or containment, failed Windows sign-ins, Active Directory lockouts. Then everyone else locked out right now, with ${box.displayName}'s direct reports marked. Read-only; nothing is changed. Takes about a minute.`, 'lockouts', 'Check everything', 'Checking every place…',
+      async () => { const [data, quarantine] = await Promise.all([safeGet(`/api/lockouts?${q}`), safeGet(`/api/quarantine?recipient=${encodeURIComponent(who.primary)}&days=30&all=1${demoAnd()}`)]); return { data, quarantine }; },
+      [el('a', { class: 'btn', href: '#quarantine', text: 'Open quarantine for the whole organization' })]);
+    root.append(pane);
+    if (result) {
+      const fail = extraFailed(result.data);
+      if (fail) root.append(panel(h2('Quarantine and lockouts'), fail));
+      else {
+        const qread = name => { const c = (result.quarantine?.commands || []).find(x => x.name === name); return c ? (c.ok ? { ok: true, value: c.value || [] } : quarantineRefusal(c.error)) : result.quarantine?.ok === false ? result.quarantine : null; };
+        const quarantine = qread('messages');
+        const held = { teams: qread('teams'), files: qread('files') };
+        const view = buildLockouts(result.data, who, quarantine, held);
+        const sum = view.summary;
+        const all = view.areas.flatMap(a => a.items.map(i => ({ ...i, area: a.title })));
+        const fine = sum.total - sum.blocked - sum.warn - sum.unknown;
+        root.append(panel(h2(lockoutHeadline(sum)),
+          el('div', { class: `callout ${sum.blocked ? 'crit' : sum.warn || sum.unknown ? 'warn' : 'ok'}`, role: 'status' }, el('strong', { text: `${sum.blocked} blocked, ${sum.warn} to check, ${sum.unknown} could not be read, ${fine} OK or not used.` }), el('p', { text: 'Each row says what Ex360 found and opens the portal page where it is fixed. COULD NOT READ means Ex360 has no answer, not that it is fine.' })),
+          ...refusalCallouts([...all.map(i => i.refusal), ...view.responsible.tables.map(t => t.failed), view.responsible.reportsFailed]),
+          table(['Category', 'Service', 'Check', 'Status', 'What Ex360 found', 'Where to fix it'], all.map(i => [i.category, i.service, i.check, lockTag(i.status), i.detail, i.fix ? lockLink(i.fix.label, i.fix.url) : DASH]), { countLabel: ['check', 'checks'], choices: [0, 1, 3] })));
+        for (const a of view.areas) if (a.tables.length) root.append(panel(h2(a.title), ...a.tables.flatMap(t => [el('h3', { text: t.title }), lockTable(t)])));
+        // The held items themselves, so nobody has to open another page: email, Teams messages, files.
+        if (result.quarantine) root.append(...quarantineNodes(result.quarantine).filter(Boolean));
+        const keys = accountKeys({}, who);
+        for (const [res, kind, title] of [[held.teams, 'teams', 'Teams messages held in quarantine (30 days)'], [held.files, 'files', 'Files held in quarantine (30 days)']]) {
+          if (!res) continue;
+          root.append(panel(h2(title), res.ok === false ? callout({ ...res, authorized: res.authorized !== false }) : heldTable(quarantineRowsFor(res.value, keys.addresses), kind),
+            ...(kind === 'files' && res.ok !== false ? [note('Files from SharePoint, OneDrive and Teams that Safe Attachments held. Get-QuarantineMessage has no recipient filter for files, so Ex360 reads the last 200 and keeps the ones whose user, sender or recipient is one of this person\'s addresses.')] : [])));
+        }
+        const reports = view.responsible.reports;
+        root.append(panel(h2(responsibleHeadline(view.responsible)),
+          ...(view.responsible.reportsFailed ? [el('div', { class: 'callout warn', role: 'status' }, el('strong', { text: `Ex360 could not read ${box.displayName}'s direct reports` }), el('p', { text: `Rows below say "Not read" in the Relationship column instead of naming a direct report. ${view.responsible.reportsFailed.message || ''}` }))] : []),
+          p(`Things an admin may need to get people out of, across the organization.${reports ? ` Rows for ${box.displayName}'s ${reports} direct report${reports === 1 ? '' : 's'} say "Direct report of ${box.displayName}".` : ''} Release, unblock and remediate in the portal each table links to; Ex360 only reads.`, 'muted'),
+          ...view.responsible.tables.flatMap(t => [el('h3', { text: t.title }), lockTable(t), ...(t.note && !t.failed ? [note(t.note)] : []), ...(t.fix ? [el('div', { class: 'row' }, el('a', { class: 'btn sm', href: t.fix.url, target: '_blank', rel: 'noopener noreferrer', text: t.fix.label }))] : [])])));
+      }
+    }
+    root.append(portals('lockouts'), portals('quarantine-messages', `Get-QuarantineMessage -RecipientAddress ${who.primary} -StartReceivedDate (Get-Date).AddDays(-30) -EndReceivedDate (Get-Date)\nGet-QuarantineMessage -EntityType Teams -RecipientAddress ${who.primary} -StartReceivedDate (Get-Date).AddDays(-30) -EndReceivedDate (Get-Date)\nGet-QuarantineMessage -EntityType SharePointOnline -StartReceivedDate (Get-Date).AddDays(-30) -EndReceivedDate (Get-Date)`));
+  });
+}
+function renderMbClients() {
+  return guard((root, box) => {
+    const who = { id: box.id || '', upn: box.upn || '', primary: box.primary || '' };
+    const q = `address=${encodeURIComponent(who.primary)}&upn=${encodeURIComponent(who.upn)}&id=${encodeURIComponent(who.id)}&period=D30${demoAnd()}`;
+    const { pane, result } = readPane('Mail clients and devices', `Every device and app that reads ${box.displayName}'s mail, from four sources: Microsoft Entra sign-ins to Exchange Online (device and client), the Microsoft 365 Email apps usage report (last 30 days), Exchange mobile devices, and the mail apps Intune found on managed devices. Read-only.`, 'clients', 'Read mail clients', 'Reading mail clients…', () => safeGet(`/api/mail-clients?${q}`));
+    root.append(pane);
+    if (result) {
+      const fail = extraFailed(result);
+      if (fail) root.append(panel(h2('Mail clients and devices'), fail));
+      else {
+        const v = buildMailClients(result, who);
+        root.append(panel(h2(v.signInsFailed ? 'Sign-ins to Exchange Online by device and app' : `Sign-ins to Exchange Online by device and app: ${v.signIns.length}`),
+          note('From Microsoft Entra sign-in logs (interactive sign-ins, the last 30 days Ex360 reads). One row per device, app and client. A phone with no device ID shows its operating system.'),
+          v.signInsFailed ? callout(v.signInsFailed) : v.signIns.length ? table(['Device', 'Operating system', 'Browser', 'Application', 'Client app', 'Sign-ins', 'Last sign-in', 'Last result', 'Managed', 'Compliant'], v.signIns.map(g => [g.device, g.os || DASH, g.browser || DASH, g.app || DASH, g.client || DASH, String(g.count), lockCell(g.last), g.lastStatus, g.managed, g.compliant]), { countLabel: ['row', 'rows'] }) : note('No sign-ins to Exchange Online in the period Ex360 reads.')));
+        const u = v.usage;
+        const usageBody = u.failed ? callout(u.failed)
+          : u.row ? table(['Username', 'Last activity date (UTC)', ...USAGE_COLUMNS.map(([, l]) => l)], [[u.row['User Principal Name'], u.row['Last Activity Date'] || DASH, ...USAGE_COLUMNS.map(([, l]) => u.versions[l] || DASH)]])
+            : concealCallout(u.concealed, u.settingFailed, 'https://admin.cloud.microsoft/#/Settings/Services/:/Settings/L1/Reports') || el('div', { class: 'callout warn' }, el('strong', { text: 'This person is not in the report' }), el('p', { text: 'No email app activity in the last 30 days, or the report has not caught up yet (it is usually 24 to 48 hours behind).' }));
+        root.append(panel(h2('Email apps usage report (30 days)'),
+          note('Microsoft 365 admin center > Reports > Usage > Exchange > Email app usage: which kinds of mail app this person used with Exchange Online. Each cell names the app version the report saw, for example "Outlook M365" or "Undetermined"; an empty cell means not used. The report is usually 24 to 48 hours behind.'),
+          usageBody));
+        root.append(panel(h2(v.exoFailed ? 'Exchange mobile devices' : `Exchange mobile devices: ${v.exo.length}`), v.exoFailed ? callout(v.exoFailed) : v.exo.length ? table(['Device', 'Device model', 'Device OS', 'App', 'Access state', 'First sync'], v.exo.map(d => [d.name, d.model || DASH, d.os || DASH, d.app || DASH, d.access || DASH, lockCell(d.firstSync)])) : note('No phone or tablet has synced with this mailbox.')));
+        const appRows = v.detected.flatMap(d => (d.mailApps.length ? d.mailApps.map(a => [lockLink(d.deviceName, d.url), a.displayName, a.version || DASH, a.kind === 'mail app' ? 'Mail app' : 'Office suite that includes classic Outlook']) : [[lockLink(d.deviceName, d.url), 'No mail app found', DASH, DASH]]));
+        root.append(panel(h2('Mail apps Intune found on managed devices'),
+          note(`Intune Discovered apps on the Intune devices this person is primary user of${v.detectedTruncated ? ' (the first 15 devices)' : ''}. Intune lists the apps it finds at check-in; personal devices report only managed apps. Each device name opens the device in Intune.`),
+          ...(v.detectedPartial ? [el('div', { class: 'callout warn', role: 'status' }, el('strong', { text: 'Some devices could not be read' }), el('p', { text: 'Intune did not return the discovered apps for every device, so a device may be missing below. Open Intune > Devices > All devices to check the rest.' }))] : []),
+          v.managedFailed ? callout(v.managedFailed) : v.detectedFailed ? callout(v.detectedFailed) : appRows.length ? table(['Device name', 'App', 'Version', 'What it is'], appRows) : note('No Intune-managed devices list this person as primary user.'),
+          el('h3', { text: 'Intune app protection for Outlook' }),
+          v.mamFailed ? callout(v.mamFailed) : v.mam.length ? table(['Device name', 'App', 'Flagged'], v.mam.map(r => [r.deviceName || DASH, appName(r), (r.flaggedReasons || []).filter(f => String(f).toLowerCase() !== 'none').map(f => FLAG_WORDS[f] || f).join(', ') || 'No'])) : note('No Intune app protection registration for Outlook.')));
+      }
+    }
+    root.append(portals('email-apps'), portals('mobile-devices'));
+  });
+}
+const emailAppsCache = {};
+function renderEmailApps() {
+  const root = el('div', { class: 'stack' });
+  const period = emailAppsCache.period || 'D30';
+  const status = el('p', { class: 'muted', role: 'status', text: emailAppsCache[period] ? '' : 'Pick a period. Nothing is read until you do.' });
+  const buttons = EMAIL_APP_PERIODS.map(per => {
+    const b = el('button', { type: 'button', class: per === period && emailAppsCache[per] ? 'btn primary' : 'btn', text: `Last ${per.slice(1)} days` });
+    b.addEventListener('click', () => busy(b, 'Reading the report…', async () => { emailAppsCache[per] = await safeGet(`/api/email-apps?period=${per}${demoAnd()}`); emailAppsCache.period = per; }).then(() => { if (currentView() === 'email-apps') render(); }));
+    return b;
+  });
+  root.append(panel(h2('Email apps usage'), p('Microsoft 365 admin center > Reports > Usage > Exchange > Email app usage: which mail apps people used to reach Exchange Online (Outlook for Windows, Mac, mobile and the web, other phone mail apps, POP3, IMAP4 and SMTP apps), and which Outlook versions. The report is usually 24 to 48 hours behind. Read-only.', 'muted'), el('div', { class: 'row' }, ...buttons), status));
+  const data = emailAppsCache[period];
+  if (data) {
+    const fail = extraFailed(data);
+    if (fail) root.append(panel(h2('Email apps usage'), fail));
+    else {
+      const v = buildEmailApps(data);
+      if (v.refreshed) status.textContent = `Report refreshed ${v.refreshed} (UTC), last ${v.period.slice(1)} days.`;
+      const hidden = concealCallout(v.concealed, v.settingFailed, v.concealSetting);
+      if (hidden) root.append(hidden);
+      root.append(panel(h2('Users by app'), v.failed.apps ? callout(v.failed.apps) : table(['App', 'Active users'], v.apps.map(a => [a.app, { show: String(a.users), text: String(a.users), sort: a.users }]))));
+      root.append(panel(h2('Outlook versions'), v.failed.versions ? callout(v.failed.versions) : v.versions.length ? table(['Version', 'Active users'], v.versions.map(a => [a.version, { show: String(a.users), text: String(a.users), sort: a.users }])) : note('No Outlook desktop versions reported.')));
+      root.append(panel(h2(v.failed.users ? 'Users' : `Users: ${v.users.length}`), v.failed.users ? callout(v.failed.users) : table(['Username', 'Display name', 'Last activity date (UTC)', ...USAGE_COLUMNS.map(([, l]) => l)], v.users.map(r => [r.upn, r.name || DASH, r.last || DASH, ...USAGE_COLUMNS.map(([, l]) => r.apps[l] || DASH)]), { countLabel: ['user', 'users'] }), note('Each app column names the version the report saw, for example "Outlook M365" or "Undetermined"; a dash means not used.')));
+    }
+  }
+  root.append(portals('email-apps'));
+  pageEl.replaceChildren(root);
+}
+
+// Organization > Mail-enabled groups > Group types and PIM: which service holds each group's master copy, and why only
+// cloud security groups and Microsoft 365 groups can be managed in PIM for Groups. Static; nothing is read.
+function renderGroupAuthority() {
+  const root = el('div', { class: 'stack' });
+  root.append(panel(h2('The rule for PIM'), p(PIM_RULE), note('Whatever portal you used to create it, every group in the tenant is one object in one directory. The portals are different windows onto it. What matters is which service holds the master copy.')));
+  root.append(panel(h2('Who holds the master copy of each group type'), table(GROUP_AUTHORITY_HEADERS, groupAuthorityRows(), { countLabel: ['group type', 'group types'] }), note('"How we know": "Not confirmed live" means the row comes from Microsoft Learn and has not been opened in the real portal yet.')));
+  root.append(panel(h2('In plain words'), el('dl', { class: 'stack' }, ...GROUP_AUTHORITY_PLAIN.flatMap(([term, text]) => [el('dt', {}, el('strong', { text: term })), el('dd', { text })]))));
+  root.append(panel(h2(`Checked live in example.com on ${CHECKED_ON}`), note('Opened in the real portals as an admin, look only. Nothing was changed.'), table(['Where', 'What the portal shows'], GROUP_AUTHORITY_LIVE.map(c => [{ show: outLink(c.url, c.where), text: c.where, sort: c.where }, c.seen]))));
+  root.append(panel(h2('Exchange role groups and PIM groups'), p('The Exchange admin center role group Members picker does not offer plain security groups, so you cannot put an Entra PIM group into an Exchange role group from the portal (checked live).'), p('Exchange Online PowerShell can (checked live on 2 December 2026): Add-RoleGroupMember "Exchange Data Recovery role" -Member "PIM-Exchange Data Recovery" succeeded, and Get-RoleGroupMember lists the group with RecipientType Group. Get-Group cannot find it, because it is not an Exchange recipient. So PowerShell is the only way to add it, and from then on PIM decides who holds the role group\'s rights: whoever activates membership of the Entra group.'), el('pre', { text: 'Add-RoleGroupMember -Identity "Exchange Data Recovery role" -Member "PIM-Exchange Data Recovery"\nGet-RoleGroupMember -Identity "Exchange Data Recovery role" | Format-Table Name, RecipientType' })));
+  root.append(panel(h2('Not confirmed live yet'), el('ul', {}, ...GROUP_AUTHORITY_UNCONFIRMED.map(t => el('li', { text: t })))));
+  root.append(panel(h2('Microsoft Learn'), note('A hint only. The live checks above win where they differ.'), el('ul', {}, ...GROUP_AUTHORITY_LEARN.map(([t, u]) => el('li', {}, outLink(u, t))))));
+  root.append(portals('pim-groups'));
+  pageEl.replaceChildren(root);
+}
+
 const views = {
   setup: renderSetup,
   start: renderStart,
+  'project-setup': () => import('./project-setup-page.js').then(m => m.renderProjectSetup({ el, pageEl })),
   needs: renderNeeds,
   asked: renderAsked,
   glossary: renderGlossary,
   learn: renderLearn,
   playbooks: renderPlaybooks,
+  // New hire > Feature requests: the public build leaves this page out.
+  feedback: () => import('./feedback-page.js').then(m => m.renderFeedback({ el, p, pageEl, pages: PAGES })),
   review: renderReview,
   ...Object.fromEntries(Object.keys(RECIPIENT_LISTS).map(id => [id, () => renderRecipientList(id)])),
-  trace: renderTrace,
   nexthop: () => renderNextHop({ el, panel, h2, p, note, table, busy, flash, objCell, pageEl, steps, session: state.session, recipient: mb() ? { ...mb(), kind: recipientKind() } : null, picker: (state.demo || state.session.signedIn) ? picker : null, notApplicable: () => (mb() ? notApplicable('nexthop') : null) }),
+  'dlp-backtest': () => renderDlpBacktest({ ...opsCtx(), mailbox: mb()?.primary || state.session?.account?.username || '' }),
+  'dlp-livetest': () => renderDlpLiveTest({ ...opsCtx(), mailbox: state.session?.account?.username || '' }),
+  'rule-test': () => renderRuleTest({ ...opsCtx(), rules: rowsOrDenied('rules'), mailbox: state.session?.account?.username || '', eacRules: portalsFor('transport-rules')?.links?.[0]?.url }),
+  holds: () => renderHolds(opsCtx()),
+  'mailbox-quotas': () => renderQuotas(opsCtx()),
+  'mailbox-quota-runs': () => renderQuotaRuns(opsCtx()),
+  'gm-matrix': () => renderMatrix(gmCtx()),
+  'gm-wizard': () => renderWizard(gmCtx()),
+  'gm-powershell': () => renderPowerShell(gmCtx()),
+  'retention-map': () => renderRetentionMap(opsCtx()),
   snapshots: () => renderSnapshots({ el, panel, h2, p, note, table, busy, pageEl, session: state.session }),
   quarantine: renderQuarantine,
   licenses: renderLicenses,
@@ -1783,19 +2288,24 @@ const views = {
   connectors: renderConnectors,
   rules: renderRules,
   security: renderSecurity,
-  'sec-antispam': () => renderSecurityArea('sec-antispam'),
-  'sec-antiphish': () => renderSecurityArea('sec-antiphish'),
-  'sec-antimalware': () => renderSecurityArea('sec-antimalware'),
-  'sec-safelinks': () => renderSecurityArea('sec-safelinks'),
-  'sec-safeattach': () => renderSecurityArea('sec-safeattach'),
-  'sec-outbound': () => renderSecurityArea('sec-outbound'),
-  'sec-connection': () => renderSecurityArea('sec-connection'),
-  'sec-quarantine': () => renderSecurityArea('sec-quarantine'),
+  ...Object.fromEntries(THREAT_PAGE_IDS.map(id => [id, () => renderThreatPage(threatCtx(), id)])),
   config: renderConfig,
+  'config-org': () => renderConfigPart('org'),
+  'config-auth': () => renderConfigPart('auth'),
+  'config-mrm': () => renderConfigPart('mrm'),
+  'config-mailbox': () => renderConfigPart('mailbox'),
   health: renderHealth,
-  onprem: renderOnprem,
+  onprem: () => renderHybrid(opsCtx(), ONPREM),
+  legacy: () => renderLegacy(opsCtx()),
+  'defender-ops': () => renderDefenderOps(opsCtx()),
+  'dmarc-reports': () => renderDmarc(opsCtx()),
+  'dns-check': () => renderSenderCheck({ ...opsCtx(), session: state.session }),
+  'tls-flow': () => renderTlsFlow({ ...opsCtx(), session: state.session }),
+  'plan-change': () => renderPlanChange(opsCtx(), queryFromHash(location.hash)),
   migrations: renderMigrations,
   'admin-roles': renderAdminRoles,
+  'pim-exchange': () => renderPimExchange(opsCtx()),
+  'pim-matrix': () => renderPimMatrix(opsCtx()),
   'user-roles': renderUserRoles,
   'role-assignments': renderRoleAssignments,
   'app-rbac': renderAppRbac,
@@ -1809,6 +2319,9 @@ const views = {
   'mb-compliance': renderMbCompliance,
   'mb-ca': renderMbCa,
   'mb-xdr': renderMbXdr,
+  'mb-clients': renderMbClients,
+  'email-apps': renderEmailApps,
+  'group-authority': renderGroupAuthority,
   'mb-recipient': renderRecipient,
   ...extraViews,
   'mb-forward': () => guard((root, mailbox) => {
@@ -1844,7 +2357,7 @@ const views = {
     root.append(portals('delegation'));
   }),
   'mb-groups': () => guard((root, mailbox) => {
-    showRows(root, mailbox.memberError || mailbox.memberOf, ['Group'], g => [objCell(g.name || g.id, g.kind === 'm365' ? 'm365group' : 'group', { id: g.id, type: g.kind })], 'This recipient is not a member of any group.', undefined, 'Member of');
+    renderMemberships(gmCtx(), root, { ...mailbox, name: mailbox.displayName || mailbox.name });
     root.append(portals('groups'));
   }),
   'mb-policies': () => guard((root, mailbox, box) => {
@@ -1854,7 +2367,7 @@ const views = {
       root.append(panel(h2('Holds'), table(['Flag', 'On'], [['Litigation hold', mailbox.litigationHold ? 'Yes' : 'No'], ['Retention hold', mailbox.retentionHold ? 'Yes' : 'No'], ['Retention policy', mailbox.retentionPolicy || '']])));
       return;
     }
-    if (!state.demo) root.append(el('div', { class: 'callout warn' }, el('strong', { text: 'Organization defaults only' }), p(`Ex360 matches live policies to mailboxes. For a ${KIND_WORDS[recipientKind()] || 'recipient'} this page shows the defaults; the mail flow rules that name it are on Mail flow rules.`), el('a', { class: 'btn primary', href: '#rules', text: 'Open Mail flow rules' })));
+    if (!state.demo) root.append(el('div', { class: 'callout warn' }, el('strong', { text: 'Organization defaults only' }), p(`Ex360 matches live policies to mailboxes. For a ${KIND_WORDS[recipientKind()] || 'recipient'} this page shows the defaults; the mail flow rules that name it are on Mail Flow Rules.`), el('a', { class: 'btn primary', href: '#rules', text: 'Open Mail Flow Rules' })));
     const policies = box.policies || {};
     if (policies.preset) root.append(el('div', { class: 'callout' }, el('strong', { text: policies.preset.name }), p(policies.preset.why)));
     const rows = Object.entries(policies.policies || {});
@@ -1920,7 +2433,7 @@ const views = {
     root.append(reportSlot(['glance'], { waiting: state.demo ? 'Reading the Contoso demo data for At a glance.' : 'Reading the full mailbox for the At a glance list (Microsoft Graph user, groups and sign-ins, Exchange Online and Purview, as you). This usually takes about a minute. Nothing is changed.' }));
   }),
   hops: renderHops,
-  outlook: renderOutlook,
+  outlook: () => renderOutlook({ el, panel, h2, p, note, table, busy, flash, pageEl, get, demoQuery }),
 };
 
 function renderHops() {
@@ -1990,31 +2503,6 @@ function renderHops() {
   if (SAMPLES[sampleId]) { area.value = SAMPLES[sampleId].headers; loadText(SAMPLES[sampleId].headers); }
 }
 
-async function renderOutlook() {
-  const data = await get(`/api/outlook-client${demoQuery()}`);
-  const report = data.report;
-  const root = el('div', { class: 'stack' });
-  root.append(panel(
-    h2('Why you run a script'),
-    p('Ex360 is a container. It has its own disk and it is not your Windows session. It cannot open your Outlook profile, read the OST, or call the Outlook object. The collector runs in Windows PowerShell on the PC, as you, and posts a JSON summary to this container. It only reads.'),
-    el('a', { href: '/Collect-Ex360Outlook.ps1', text: 'Download Collect-Ex360Outlook.ps1' }),
-    el('pre', { text: 'Unblock-File .\\Collect-Ex360Outlook.ps1\n.\\Collect-Ex360Outlook.ps1 -Server http://localhost:8360' }),
-  ));
-  if (!report) root.append(note('No report yet. Demo mode shows a fictional laptop. Live mode shows the last report posted to this container.'));
-  else {
-    root.append(panel(h2(report.computer || 'This PC'), table(['Field', 'Value'], [
-      ['Outlook', report.outlook?.version || ''],
-      ['Channel', report.outlook?.channel || ''],
-      ['Bitness', report.outlook?.bitness || ''],
-      ['Autodiscover', report.autodiscover?.result || report.autodiscover?.host || ''],
-    ])));
-    showRows(root, report.profiles, ['Profile', 'Cached', 'OST', 'Bytes'], r => [r.name, r.cached ? 'Yes' : 'No', r.ost, r.ostBytes], undefined, undefined, 'Outlook profiles');
-    showRows(root, report.addins, ['Add-in', 'Where'], r => [r.name, r.location], undefined, undefined, 'Add-ins');
-    showRows(root, report.connectivity, ['Target', 'Reachable'], r => [r.target, r.ok ? 'Yes' : 'No'], undefined, undefined, 'Connectivity');
-  }
-  pageEl.replaceChildren(root);
-}
-
 async function renderMigrations() {
   const data = await complianceData();
   const root = el('div', { class: 'stack' });
@@ -2028,6 +2516,7 @@ async function renderMigrations() {
     return [xc('migration', r.name || r.Identity), r.status || r.Status || DASH, r.DataConsistencyScore || r.dataConsistencyScore || DASH, total ? `${Math.round((synced / total) * 100)}%` : DASH, total, synced, r.finalized ?? r.FinalizedCount ?? 0, r.failed ?? r.FailedCount ?? 0];
   }, 'No batches.', undefined, 'Migration batches');
   showRows(root, asRows(moves), ['Mailbox', 'Status'], r => [xc('migration', r.mailbox || r.DisplayName || r.Identity), r.status || r.Status], 'No move requests.', undefined, 'Move requests');
+  root.append(...migrationPanes(opsCtx()));
   root.append(portals('migrations'), portals('support'));
   pageEl.replaceChildren(root);
 }
@@ -2040,7 +2529,7 @@ function psRows(value) {
   return asRows(value);
 }
 const when = v => (v ? formatUtc(v) : DASH);
-// Admin roles mirrors Exchange admin center > Roles > Admin roles: role groups, then the Entra roles that reach Exchange.
+// Exchange Admin Roles mirrors Exchange admin center > Roles > Admin roles: role groups, then the Entra roles that reach Exchange.
 async function renderAdminRoles() {
   const data = await complianceData();
   const root = el('div', { class: 'stack' });
@@ -2064,16 +2553,16 @@ async function renderAdminRoles() {
   const rows = denied(entra) || entra?.ok === false ? entra : entraExchangeRoles(entra);
   showRows(entraPanel, rows, ['Role', 'Description', 'Members'], r => [objCell(r.name, 'entraRole'), r.means, names(r.members).length ? objLinks(names(r.members), 'address') : 'Nobody'], 'No Exchange-related directory roles have members.');
   root.append(entraPanel);
-  root.append(panel(h2('Purview and Defender role groups for email'), p('Role groups in Microsoft Purview and the Defender portal\'s Email & collaboration roles (for example Security Reader, Quarantine Administrator, eDiscovery Manager) live in Security & Compliance PowerShell. They are listed on Organization > Compliance > Compliance admin.'), el('a', { class: 'btn primary', href: '#compliance-admin', text: 'Open Compliance admin' })));
+  root.append(panel(h2('Purview and Defender role groups for email'), p('Role groups in Microsoft Purview and the Defender portal\'s Email & collaboration roles (for example Security Reader, Quarantine Administrator, eDiscovery Manager) live in Security & Compliance PowerShell. They are listed on Organization > Access and assignments > Purview and Defender Groups.'), el('a', { class: 'btn primary', href: '#compliance-admin', text: 'Open Purview and Defender Groups' })));
   root.append(portals('admin-roles'));
   pageEl.replaceChildren(root);
 }
-// User roles mirrors Exchange admin center > Roles > User roles (role assignment policies).
+// User Roles mirrors Exchange admin center > Roles > User roles (role assignment policies).
 async function renderUserRoles() {
   const data = await complianceData();
   const root = el('div', { class: 'stack' });
   const rows = psRows(data.userRoles);
-  const box = panel(h2('User roles'), note('Each mailbox has one role assignment policy (RoleAssignmentPolicy on Get-Mailbox). It decides what people may change for themselves in Outlook and Outlook on the web. New mailboxes get the Default policy. Select a policy for its roles in plain words.'));
+  const box = panel(h2('User Roles'), note('Each mailbox has one role assignment policy (RoleAssignmentPolicy on Get-Mailbox). It decides what people may change for themselves in Outlook and Outlook on the web. New mailboxes get the Default policy. Select a policy for its roles in plain words.'));
   if (Array.isArray(rows) && rows.length) {
     box.append(table(['Name', 'Description', 'Roles'], rows.map(r => [xc('userRolePolicy', r.Name, { id: r.Guid }), r.Description || DASH, names(r.AssignedRoles).join(', ') || DASH]), {
       onRowClick: i => {
@@ -2100,7 +2589,7 @@ async function renderRoleAssignments() {
   for (const [title, list, empty, why] of [
     ['Direct assignments to a person or group', split.direct, 'No roles are assigned directly to a person. Good: role groups are easier to audit.', 'Roles given to a user or security group without a role group. Microsoft recommends role groups instead, because these are easy to forget when someone changes jobs.'],
     ['Admin role groups', split.admin, 'No role group assignments were returned.', 'Roles each admin role group holds, and over which recipients.'],
-    ['Applications (RBAC for Applications)', split.app, 'No application role assignments. Apps get mailbox access only from Microsoft Entra permissions or legacy application access policies.', 'Roles given to an app. App access shows the apps themselves.'],
+    ['Applications (RBAC for Applications)', split.app, 'No application role assignments. Apps get mailbox access only from Microsoft Entra permissions or legacy application access policies.', 'Roles given to an app. App Access shows the apps themselves.'],
     ['User roles (role assignment policies)', split.user, 'No user role assignments were returned.', 'The end-user roles inside each role assignment policy. Their scope is always the person\'s own mailbox or groups.'],
   ]) {
     const box = panel(h2(title), note(why));
@@ -2112,7 +2601,7 @@ async function renderRoleAssignments() {
   root.append(scopes, portals('role-assignments'));
   pageEl.replaceChildren(root);
 }
-// App access: apps that can reach mailboxes, from Exchange's side.
+// App Access: apps that can reach mailboxes, from Exchange's side.
 async function renderAppRbac() {
   const data = await complianceData();
   const root = el('div', { class: 'stack' });
@@ -2139,7 +2628,7 @@ async function renderAppRbac() {
 }
 async function renderChanges() {
   const root = el('div', { class: 'stack' });
-  root.append(panel(h2('Exchange admin audit'), p('Search-AdminAuditLog is a read. It lists who changed Exchange configuration. Entra directory changes are a separate list.'), grantLinks()));
+  root.append(panel(h2('Exchange admin audit'), p('Search-UnifiedAuditLog -RecordType ExchangeAdmin is a read. It lists who changed Exchange configuration. Entra directory changes are a separate list.'), grantLinks()));
   // Logs wait for a search. An empty box lists every change Ex360 read.
   const input = el('input', { type: 'search', placeholder: 'Who, cmdlet, object or activity (leave empty to list all)', 'aria-label': 'Search changes' });
   const button = el('button', { class: 'btn primary', type: 'submit', text: 'Search changes' });
@@ -2172,12 +2661,12 @@ async function renderDlp() {
   root.append(panel(h2('Rules'), p('Each rule is a condition (usually sensitive information types) and actions. When a user says DLP blocked a message, find the rule here, then trace the message: the detail shows a DLP rule event with the policy name.')));
   showRows(lastPane(root), asRows(data.dlpRules), ['Rule', 'Policy', 'Looks for', 'Blocks', 'Notifies', 'Severity'], r => [objCell(r.name + (r.disabled ? ' (disabled)' : ''), 'dlp'), r.policy, (r.sensitiveTypes || []).join(', ') || (r.advanced ? 'Conditions built in the Purview editor. Open the rule to read them.' : '—'), r.blocks ? `Yes${r.blockScope ? ` (${r.blockScope})` : ''}` : 'No', (r.notifyUser || []).join(', ') || 'Nobody', r.severity || ''], 'No DLP rules.');
   root.append(panel(h2('Troubleshooting a DLP match'), steps([
-    'Trace the message on Trace a message and choose Explain. A DLP rule event names the policy and rule.',
+    'Trace the message on Message trace and choose Explain. A DLP rule event names the policy and rule.',
     'Check the policy mode above. Test modes never block.',
     'Check distribution. Pending or Error means the policy is not live yet.',
     'Check that the sender is in scope (Compliance on this mailbox shows which policies apply to one person).',
     'Read the match detail in Purview, Activity explorer, or test text against the sensitive info type in Purview, Data classification.',
-  ]), el('a', { class: 'btn', href: '#trace', text: 'Trace a message' })));
+  ]), el('a', { class: 'btn', href: '#mb-messages', text: 'Message trace' })));
   root.append(portals('dlp'));
   pageEl.replaceChildren(root);
 }
@@ -2251,7 +2740,12 @@ async function renderComplianceAdmin() {
   const data = await complianceData();
   const root = el('div', { class: 'stack' });
   root.append(panel(h2('Purview role groups'), p('These are the people who can open the compliance portal and run the read cmdlets behind these pages.'), grantLinks()));
-  showRows(lastPane(root), asRows(data.purviewRoles), ['Name', 'Type', 'Roles', 'Users', 'Security groups'], r => [objCell(r.name, 'purviewRole'), '', (r.roles || []).length || '', objLinks(r.members || [], 'address'), ''], 'No Purview role groups in this snapshot.', r => [['Description', r.description || ''], ['Roles', (r.roles || []).join(', ')]]);
+  // Users and Security groups are counts, as in the portal; the names are in the row's details. A count that
+  // could not be read says so: it is never shown as 0.
+  const memberCount = list => (Array.isArray(list) ? String(list.length) : 'Not read');
+  const memberNames = list => (Array.isArray(list) ? (list.length ? objLinks(list, 'address') : 'None') : 'Not read (Get-RoleGroupMember did not return member types)');
+  const typeNote = r => (r.type === 'Built-in' ? `On the built-in role groups the portal listed on ${BUILTIN_READ_ON}.` : r.type === 'Custom' ? `Not on the built-in role groups the portal listed on ${BUILTIN_READ_ON}. If Microsoft added this group since, the portal shows it as Built-in.` : '');
+  showRows(lastPane(root), asRows(data.purviewRoles), ['Name', 'Type', 'Roles', 'Users', 'Security groups'], r => [objCell(r.name, 'purviewRole'), r.type || roleGroupType(r.name), String((r.roles || []).length), memberCount(r.users), memberCount(r.securityGroups)], 'No Purview role groups in this snapshot.', r => [['Description', r.description || ''], ['Type', typeNote({ ...r, type: r.type || roleGroupType(r.name) })], ['Roles', (r.roles || []).join(', ')], ['Users', memberNames(r.users)], ['Security groups', memberNames(r.securityGroups)]]);
   root.append(portals('compliance-admin'));
   pageEl.replaceChildren(root);
 }
@@ -2282,19 +2776,33 @@ function renderMbCa() {
 function renderMbXdr() {
   return guard(async (root, mailbox) => {
     const data = await complianceData();
+    const who = mailboxWho();
     const rawAlerts = asRows(data.alerts);
-    const alerts = Array.isArray(rawAlerts) ? alertsForMailbox(rawAlerts, mailboxWho()) : rawAlerts;
+    const alerts = Array.isArray(rawAlerts) ? alertsForMailbox(rawAlerts, who) : rawAlerts;
+    const rawIncidents = asRows(data.incidents);
+    const incidents = Array.isArray(rawIncidents) ? incidentsForMailbox(rawIncidents, who) : rawIncidents;
+    const all = Array.isArray(rawIncidents) ? rawIncidents.length : 0;
+    // Why this count and the Defender portal's can differ (owner report 2026-11-28: Ex360 showed 6, Cases showed 2).
+    root.append(panel(h2('Why this count can differ from the Defender portal'),
+      p(`Ex360 lists every incident in the tenant's latest ${all || 50} that has at least one alert naming ${who.primary || 'this recipient'} (by object ID or any of its addresses) in its evidence, whatever its status, priority or age. ${Array.isArray(incidents) ? `${incidents.length} of ${all} match.` : ''}`),
+      p('The Defender portal\'s Cases > Incident list starts with a Priority score: 15 - 100 filter, so low-priority incidents (score under 15) are hidden until you remove it with the X or Reset all. The legacy Incidents & alerts > Incidents queue shows only the last week and only New and In progress incidents by default. Neither list is filtered to one person unless you add a filter or open the user\'s page.'),
+      p('To see the same list in Defender: open the user\'s page there and select the Incidents and alerts tab, or on Cases > Incident select Reset all and widen the time range.', 'muted'),
+      ...(who.id ? [el('div', { class: 'row' }, el('a', { class: 'btn', href: `https://security.microsoft.com/user?aad=${encodeURIComponent(who.id)}${who.upn ? `&upn=${encodeURIComponent(who.upn)}` : ''}`, target: '_blank', rel: 'noopener noreferrer', text: 'Open this user in the Microsoft Defender portal' }))] : [])));
     if (denied(data.incidents)) root.append(callout(denied(data.incidents)));
-    showRows(root, asRows(data.incidents), ['Incident name', 'Status', 'Severity'], r => [objCell(r.displayName || r.title || r.name, 'incident', { id: r.id }), r.status, r.severity], undefined, undefined, 'Incidents');
+    const scored = Array.isArray(incidents) && incidents.some(r => r.priorityScore != null);
+    const head = ['Incident name', 'Incident ID', 'Status', 'Severity', ...(scored ? ['Priority score'] : []), 'Alerts naming this recipient'];
+    showRows(root, incidents, head, r => [objCell(r.displayName || r.title || r.name, 'incident', { id: r.id }), r.id ?? DASH, r.status, r.severity, ...(scored ? [r.priorityScore ?? DASH] : []), r.matchedAlerts == null ? DASH : `${r.matchedAlerts} of ${r.totalAlerts}`], 'No incidents involve this recipient.', undefined, 'Incidents');
     showRows(root, alerts, ['Alert name', 'Severity'], r => [objCell(r.title || r.name, 'alert', { id: r.id }), r.severity], 'No alerts for this recipient.', undefined, 'Alerts');
     root.append(portals('xdr'), portals('support'));
   });
 }
 
-const LEGACY_VIEWS = { mailbox: 'mb-recipient', 'mb-report': 'mb-recipient', recipients: 'rcp-shared' };
-// Pages that work without a sign-in: setup, the new hire pages, the header analyzer, the Outlook collector and NextHop.
+// Outbound spam and the connection filter moved onto Anti-spam (2026-11-29), as on the Defender portal's Anti-spam page.
+const LEGACY_VIEWS = { mailbox: 'mb-recipient', 'mb-report': 'mb-recipient', 'mb-lockouts': 'mb-quarantine', recipients: 'rcp-shared', 'sec-outbound': 'sec-antispam', 'sec-connection': 'sec-antispam', trace: 'mb-messages', 'sender-check': 'dns-check' };
+// Pages that work without a sign-in: setup, the new hire pages, the header analyzer, the Outlook collector, NextHop and
+// DNS check (public DNS works signed out; the tenant comparison asks for a sign-in).
 // NextHop works from the sample topology or an export file opened in the browser, so it needs no sign-in either.
-const SIGNED_OUT_VIEWS = new Set(['setup', 'start', 'needs', 'asked', 'glossary', 'learn', 'playbooks', 'hops', 'outlook', 'nexthop', 'snapshots']);
+const SIGNED_OUT_VIEWS = new Set(['setup', 'start', 'project-setup', 'needs', 'asked', 'glossary', 'learn', 'playbooks', 'hops', 'outlook', 'nexthop', 'snapshots', 'dns-check', 'tls-flow', 'group-authority', 'pim-exchange', 'pim-matrix', 'gm-matrix', 'gm-powershell', 'gm-wizard']);
 function signInFirst(view) {
   return panel(h2('Sign in to see your tenant'),
     p('This page reads your Microsoft 365 tenant as you, with your own permissions. Nothing shows until you sign in.'),
@@ -2304,19 +2812,20 @@ async function render() {
   const seq = ++renderSeq;
   // Old links to the pages merged into Single recipient > Recipient still land there.
   const legacy = viewFromHash(location.hash, v => v in LEGACY_VIEWS);
-  if (legacy) history.replaceState(null, '', `#${LEGACY_VIEWS[legacy]}`);
+  // A search link (#trace?sender=...&run=1) keeps its query, so Message trace fills in and runs the same search.
+  if (legacy) { const qs = String(location.hash).split('?')[1]; history.replaceState(null, '', `#${LEGACY_VIEWS[legacy]}${qs ? `?${qs}` : ''}`); }
   const id = viewFromHash(location.hash, isPage) || 'start';
   renderConnections();
   if (!viewFromHash(location.hash, isPage)) writeView(id);
   setTitle(id);
-  const needsOrg = ['review', 'licenses', 'domains', 'connectors', 'rules', 'security', 'sec-antispam', 'sec-antiphish', 'sec-antimalware', 'sec-safelinks', 'sec-safeattach', 'sec-outbound', 'sec-connection', 'sec-quarantine', 'config', 'health', 'mb-recipient', 'mb-forward', 'mb-rules', 'mb-delegation', 'mb-groups', 'mb-policies', 'mb-protocols', 'mb-signins', 'mb-findings'].includes(id);
+  const needsOrg = ['review', 'licenses', 'domains', 'connectors', 'rules', 'rule-test', 'security', 'sec-enhanced', 'config-org', 'config-auth', 'config-mrm', 'config-mailbox', 'health', 'mb-recipient', 'mb-forward', 'mb-rules', 'mb-delegation', 'mb-groups', 'mb-policies', 'mb-protocols', 'mb-signins', 'mb-findings'].includes(id);
   // Signed out, a page that reads the tenant shows a sign-in prompt instead of sample data.
   if (!state.demo && !state.session.signedIn && !SIGNED_OUT_VIEWS.has(id)) { pageEl.replaceChildren(signInFirst(id)); return; }
   // The heading changes at once; the body says it is loading instead of showing the last page.
   pageEl.replaceChildren(loadingPanel(id));
   try {
     if (needsOrg && !state.org) state.org = await shared(`/api/org${demoQuery()}`);
-    if (id.startsWith('mb-') || (id === 'nexthop' && (state.demo || state.session.signedIn))) await ensureBox();
+    if (id.startsWith('mb-') || ((id === 'nexthop' || id === 'dlp-backtest') && (state.demo || state.session.signedIn))) await ensureBox();
     if (seq !== renderSeq) return;
     await views[id]();
   } catch (error) {
@@ -2331,7 +2840,18 @@ async function boot() {
   applyTheme(document, initialTheme(storage, window));
   $('theme-toggle').addEventListener('click', () => toggleTheme(document, storage));
   installShell(document);
+  favorites = installFavorites(document, storage, PAGES);
   state.session = await get('/api/session');
+  setTenantHint(state.session.tenantHint);
+  setTenantId(state.session.tenantId || state.session.account?.tenant);
+  // Every Entra, Azure portal, Intune and Defender link on every page (object chips, "Open in portal" buttons, Learn, NextHop)
+  // opens in this tenant: the href is fixed the moment it is clicked, middle-clicked or right-clicked to copy.
+  for (const type of ['click', 'auxclick', 'contextmenu']) {
+    document.addEventListener(type, e => {
+      const a = e.target?.closest?.('a[href]');
+      if (a) { const fixed = withTenant(a.getAttribute('href')); if (fixed !== a.getAttribute('href')) a.setAttribute('href', fixed); }
+    }, true);
+  }
   // No demo switch: signed out, pages ask you to sign in. Demo data runs only when the server is started with
   // EX360_DEMO=1 (the automated tests and local development).
   state.demo = state.session.demo === true;
@@ -2339,6 +2859,7 @@ async function boot() {
   $('mode-badge').textContent = state.demo ? 'DEMO' : state.session.signedIn ? 'LIVE' : 'SIGNED OUT';
   $('mode-badge').className = `badge ${state.demo ? 'demo' : state.session.signedIn ? 'live' : ''}`.trim();
   $('who').textContent = state.session.signedIn ? (state.session.account?.username || '') : state.session.consent;
+  if (state.session.signInNote) $('who').after(el('span', { class: 'callout warn sm', role: 'status', text: state.session.signInNote }));
   if (state.session.staleCookie || state.session.refreshError) {
     const warn = el('a', { class: 'btn primary sm', href: '#setup', text: state.session.staleCookie ? 'Ex360 restarted. Sign in again' : 'Sign-in needs attention' });
     $('who').after(warn);
